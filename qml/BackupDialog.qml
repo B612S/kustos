@@ -32,6 +32,8 @@ Dialog {
     property string selectedId: ""
     property var scheduler: ({ enabledCount: 0, scheduledCount: 0, error: "" })
     property bool credentialReady: false
+    property bool selectedScheduleEnabled: false
+    property var selectedNextRuns: []
     readonly property bool commonMode: Config.passwordMode === "common"
     readonly property bool passwordReady: dialog.commonMode ? Config.commonPasswordSet
                                                             : dialog.rule.passwordSet
@@ -48,10 +50,12 @@ Dialog {
     readonly property var rule: selectedRule !== null ? selectedRule : ({
         id: "", name: "", enabled: false, sources: [], excludes: [], passwordSet: false,
         oneFileSystem: false, excludeLarger: "",
-        schedule: { enabled: false, mode: "interval", minutes: 60, time: "03:00", weekdays: [] }
+        schedules: [], scheduleEnabled: false, onlyOnAc: false, nextRuns: []
     })
 
     signal passwordRequested(string ruleId, string mode)
+    signal duplicateRequested(string ruleId, string name)
+    signal addRuleRequested()
 
     function refresh() {
         rules = Config.rules();
@@ -78,7 +82,21 @@ Dialog {
                 selected = rules[i];
         }
         credentialReady = selected !== null && Store.ruleCanRunUnattended(selected.id);
+        selectedScheduleEnabled = selected !== null && selected.scheduleEnabled;
+        selectedNextRuns = selected !== null ? selected.nextRuns : [];
         scheduler = Scheduler.poll();
+    }
+
+    // The schedule cards update themselves; only the master switch and the
+    // next-run preview need a lightweight refresh.
+    function refreshScheduleMeta() {
+        if (!dialog.hasRule)
+            return;
+        const meta = Config.ruleMeta(dialog.rule.id);
+        if (meta && meta.scheduleEnabled !== undefined) {
+            selectedScheduleEnabled = meta.scheduleEnabled;
+            selectedNextRuns = meta.nextRuns || [];
+        }
     }
 
     function pretty(path) {
@@ -89,43 +107,54 @@ Dialog {
         return decodeURIComponent(url.toString().replace(/^file:\/\//, ""));
     }
 
-    function dayName(day) {
-        const names = [qsTr("weekday_short_mon"), qsTr("weekday_short_tue"),
-                       qsTr("weekday_short_wed"), qsTr("weekday_short_thu"),
-                       qsTr("weekday_short_fri"), qsTr("weekday_short_sat"),
-                       qsTr("weekday_short_sun")];
-        return names[day - 1];
+    function nextRunsText(runs) {
+        if (!runs || runs.length === 0)
+            return "";
+        const parts = [];
+        for (let i = 0; i < runs.length; ++i) {
+            const date = new Date(Number(runs[i]) * 1000);
+            parts.push(Qt.formatDateTime(date, "ddd d MMM, HH:mm"));
+        }
+        return qsTr("rule_next_runs").arg(parts.join("  ·  "));
     }
 
     function openRule(id) {
         selectedId = id;
-        open();
+        // The dialog can already be open when a rule is duplicated or created
+        // from inside it; refresh instead of waiting for onOpened.
+        if (opened)
+            refresh();
+        else
+            open();
     }
 
-    // Every change is saved immediately; Save only makes sure edits that are
-    // still sitting in a text field are committed before the card closes.
-    function save() {
-        if (dialog.hasRule) {
-            if (nameField.text !== dialog.rule.name)
-                Config.setRuleName(dialog.rule.id, nameField.text);
-            if (timeField.visible && timeField.text !== dialog.rule.schedule.time)
-                Config.setRuleScheduleTime(dialog.rule.id, timeField.text);
-            if (patternField.text.trim() !== "") {
-                Config.addRuleExclude(dialog.rule.id, patternField.text);
-                patternField.text = "";
-            }
+    // Commits edits that are still sitting in a text field. Schedule controls
+    // save on their own.
+    function commitEdits() {
+        if (!dialog.hasRule)
+            return;
+        if (nameField.text !== dialog.rule.name)
+            Config.setRuleName(dialog.rule.id, nameField.text);
+        if (patternField.text.trim() !== "") {
+            Config.addRuleExclude(dialog.rule.id, patternField.text);
+            patternField.text = "";
         }
+    }
+
+    function save() {
+        dialog.commitEdits();
         dialog.close();
     }
 
     onOpened: refresh()
 
-    Connections {
-        target: Config
-        function onRules_changed() {
-            if (dialog.opened)
-                dialog.refresh();
-        }
+    // The scheduler works in the background; poll its result while the editor
+    // is open so the timer count and error appear when the sync finishes.
+    Timer {
+        interval: 2000
+        repeat: true
+        running: dialog.opened
+        onTriggered: dialog.scheduler = Scheduler.poll()
     }
 
     background: Rectangle {
@@ -235,10 +264,10 @@ Dialog {
                         Switch {
                             checked: dialog.rule.enabled
                             onToggled: {
-                                if (dialog.hasRule) {
-                                    Config.setRuleEnabled(dialog.rule.id, checked);
-                                    dialog.refresh();
-                                }
+                                if (!dialog.hasRule || dialog.rule.enabled === checked)
+                                    return;
+                                Config.setRuleEnabled(dialog.rule.id, checked);
+                                dialog.refresh();
                             }
                         }
                     }
@@ -350,14 +379,15 @@ Dialog {
                             color: Kirigami.Theme.textColor
                         }
                         Switch {
-                            checked: dialog.rule.schedule.enabled
+                            checked: dialog.selectedScheduleEnabled
                             enabled: dialog.hasRule
-                                     && (dialog.rule.schedule.enabled || dialog.credentialReady)
+                                     && (dialog.selectedScheduleEnabled || dialog.credentialReady)
                             onToggled: {
-                                if (dialog.hasRule) {
-                                    Config.setRuleScheduleEnabled(dialog.rule.id, checked);
-                                    dialog.refresh();
-                                }
+                                if (!dialog.hasRule
+                                        || dialog.selectedScheduleEnabled === checked)
+                                    return;
+                                Config.setRuleSchedulesEnabled(dialog.rule.id, checked);
+                                dialog.refresh();
                             }
                         }
                     }
@@ -378,108 +408,65 @@ Dialog {
                         color: Kirigami.Theme.textColor
                     }
 
-                    Flow {
-                        Layout.fillWidth: true
-                        spacing: 10
-                        enabled: dialog.rule.schedule.enabled
+                    Repeater {
+                        model: dialog.rule.schedules
 
-                        ComboBox {
-                            width: 190
-                            font.pixelSize: 13
-                            model: [
-                                { value: "interval", text: qsTr("rule_mode_interval") },
-                                { value: "daily", text: qsTr("rule_mode_daily") },
-                                { value: "weekly", text: qsTr("rule_mode_weekly") }
-                            ]
-                            textRole: "text"
-                            valueRole: "value"
-                            currentIndex: {
-                                for (let i = 0; i < model.length; ++i) {
-                                    if (model[i].value === dialog.rule.schedule.mode)
-                                        return i;
-                                }
-                                return 0;
-                            }
-                            onActivated: (index) => {
-                                if (dialog.hasRule) {
-                                    Config.setRuleScheduleMode(dialog.rule.id, model[index].value);
-                                    dialog.refresh();
-                                }
-                            }
-                        }
-
-                        SpinBox {
-                            visible: dialog.rule.schedule.mode === "interval"
-                            width: 120
-                            from: 5
-                            to: 10080
-                            stepSize: 5
-                            value: dialog.rule.schedule.minutes
-                            textFromValue: (value) => qsTr("rule_minutes_value").arg(value)
-                            valueFromText: (text) => parseInt(text, 10) || 5
-                            onValueModified: {
-                                if (dialog.hasRule) {
-                                    Config.setRuleScheduleMinutes(dialog.rule.id, value);
-                                    dialog.refresh();
-                                }
-                            }
-                        }
-
-                        TextField {
-                            id: timeField
-                            visible: dialog.rule.schedule.mode !== "interval"
-                            width: 92
-                            font.pixelSize: 13
-                            horizontalAlignment: Text.AlignHCenter
-                            placeholderText: qsTr("rule_time_placeholder")
-                            text: dialog.rule.schedule.time
-                            validator: RegularExpressionValidator {
-                                regularExpression: /^([01]?\d|2[0-3]):[0-5]\d$/
-                            }
-                            onEditingFinished: {
-                                if (dialog.hasRule)
-                                    Config.setRuleScheduleTime(dialog.rule.id, text);
+                        delegate: ScheduleEditor {
+                            Layout.fillWidth: true
+                            ruleId: dialog.rule.id
+                            scheduleIndex: index
+                            schedule: modelData
+                            removable: dialog.rule.schedules.length > 1
+                            onChanged: dialog.refreshScheduleMeta()
+                            onRemoveRequested: {
+                                Config.removeRuleSchedule(dialog.rule.id, index);
                                 dialog.refresh();
                             }
                         }
+                    }
 
+                    Button {
+                        Layout.fillWidth: true
+                        text: qsTr("rule_schedule_add")
+                        icon.name: "list-add"
+                        enabled: dialog.hasRule
+                        onClicked: {
+                            if (dialog.hasRule) {
+                                Config.addRuleSchedule(dialog.rule.id);
+                                dialog.refresh();
+                            }
+                        }
+                    }
+
+                    CheckBox {
+                        Layout.fillWidth: true
+                        text: qsTr("rule_schedule_only_on_ac")
+                        checked: dialog.rule.onlyOnAc
+                        enabled: dialog.hasRule
+                        onToggled: {
+                            if (!dialog.hasRule || dialog.rule.onlyOnAc === checked)
+                                return;
+                            Config.setRuleOnlyOnAc(dialog.rule.id, checked);
+                            dialog.refresh();
+                        }
                     }
                     Label {
                         Layout.fillWidth: true
-                        visible: dialog.rule.schedule.enabled
-                                 && dialog.rule.schedule.mode !== "interval"
-                        text: qsTr("rule_time_hint")
+                        text: qsTr("rule_schedule_ac_hint")
                         font.pixelSize: 11
+                        wrapMode: Text.WordWrap
                         opacity: 0.6
                         color: Kirigami.Theme.textColor
                     }
 
-                    Flow {
+                    Label {
                         Layout.fillWidth: true
-                        spacing: 4
-                        visible: dialog.rule.schedule.mode === "weekly"
-                                 && dialog.rule.schedule.enabled
-
-                        Repeater {
-                            model: 7
-
-                            delegate: CheckBox {
-                                readonly property int isoDay: index + 1
-                                text: dialog.dayName(isoDay)
-                                font.pixelSize: 11
-                                leftPadding: 2
-                                rightPadding: 2
-                                spacing: 2
-                                checked: dialog.rule.schedule.weekdays.indexOf(isoDay) !== -1
-                                enabled: !checked || dialog.rule.schedule.weekdays.length > 1
-                                onToggled: {
-                                    if (dialog.hasRule) {
-                                        Config.setRuleWeekday(dialog.rule.id, isoDay, checked);
-                                        dialog.refresh();
-                                    }
-                                }
-                            }
-                        }
+                        visible: dialog.nextRunsText(dialog.selectedNextRuns) !== ""
+                        text: dialog.nextRunsText(dialog.selectedNextRuns)
+                        font.pixelSize: 11
+                        wrapMode: Text.WordWrap
+                        opacity: 0.65
+                        color: Kirigami.Theme.textColor
                     }
 
                     Rectangle {
@@ -849,6 +836,28 @@ Dialog {
                 color: Kirigami.Theme.negativeTextColor
             }
 
+            Button {
+                text: qsTr("rule_add")
+                icon.name: "list-add"
+                enabled: dialog.hasRule
+                onClicked: {
+                    dialog.commitEdits();
+                    dialog.addRuleRequested();
+                }
+                ToolTip.text: qsTr("rule_add_hint")
+                ToolTip.visible: hovered
+            }
+            Button {
+                text: qsTr("rule_duplicate")
+                icon.name: "edit-copy"
+                enabled: dialog.hasRule
+                onClicked: {
+                    dialog.commitEdits();
+                    dialog.duplicateRequested(dialog.rule.id, dialog.rule.name);
+                }
+                ToolTip.text: qsTr("rule_duplicate_hint")
+                ToolTip.visible: hovered
+            }
             Button {
                 text: qsTr("action_cancel")
                 onClicked: dialog.close()

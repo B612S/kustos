@@ -22,6 +22,9 @@ use objects::*;
 
 extern "C" {
     fn kustos_capture_screen(path: *const std::os::raw::c_char, delay_ms: i32);
+    fn kustos_install_window_size_tracker();
+    fn kustos_window_width() -> i32;
+    fn kustos_window_height() -> i32;
 }
 use rustic::Repo;
 use vault::Vault;
@@ -34,6 +37,7 @@ qrc!(register_resources,
         "qml/SnapshotBrowser.qml" as "qml/SnapshotBrowser.qml",
         "qml/SettingsDialog.qml" as "qml/SettingsDialog.qml",
         "qml/BackupDialog.qml" as "qml/BackupDialog.qml",
+        "qml/ScheduleEditor.qml" as "qml/ScheduleEditor.qml",
         "qml/UnlockDialog.qml" as "qml/UnlockDialog.qml",
         "qml/RestoreDialog.qml" as "qml/RestoreDialog.qml",
         "qml/AboutDialog.qml" as "qml/AboutDialog.qml",
@@ -157,6 +161,17 @@ fn run_cli(arguments: &[String]) -> i32 {
                 "one per rule".to_string()
             }
         );
+        println!(
+            "retention: hourly {}, daily {}, weekly {}, max per rule {}",
+            config.keep_hourly,
+            config.keep_daily,
+            config.keep_weekly,
+            if config.max_snapshots == 0 {
+                "unlimited".to_string()
+            } else {
+                config.max_snapshots.to_string()
+            }
+        );
         println!("rules:");
         for rule in &config.rules {
             println!(
@@ -181,7 +196,7 @@ fn run_cli(arguments: &[String]) -> i32 {
             for exclude in &rule.excludes {
                 println!("      - {exclude}");
             }
-            println!("    schedule: {}", rule.schedule.describe());
+            println!("    schedule: {}", rule.describe_schedules());
             if rule.one_file_system {
                 println!("    one filesystem: yes");
             }
@@ -292,6 +307,7 @@ fn run_cli(arguments: &[String]) -> i32 {
                 config.keep_hourly,
                 config.keep_daily,
                 config.keep_weekly,
+                config.max_snapshots,
             ) {
                 Ok(snapshots) => {
                     if snapshots.is_empty() {
@@ -313,7 +329,12 @@ fn run_cli(arguments: &[String]) -> i32 {
                 }
             }
         }
-        match repo.forget_policy(config.keep_hourly, config.keep_daily, config.keep_weekly) {
+        match repo.forget_policy(
+            config.keep_hourly,
+            config.keep_daily,
+            config.keep_weekly,
+            config.max_snapshots,
+        ) {
             Ok(()) => {
                 if !quiet {
                     println!("retention policy applied");
@@ -471,7 +492,12 @@ fn run_cli(arguments: &[String]) -> i32 {
             }
         }
         if succeeded > 0 {
-            let _ = repo.forget_policy(config.keep_hourly, config.keep_daily, config.keep_weekly);
+            let _ = repo.forget_policy(
+                config.keep_hourly,
+                config.keep_daily,
+                config.keep_weekly,
+                config.max_snapshots,
+            );
         }
         if failures == 0 && succeeded > 0 { 0 } else { 1 }
     } else {
@@ -484,17 +510,16 @@ fn run_gui() {
     register_resources();
     let config = Config::load();
 
-    // Keep the per-rule systemd user timers in sync with the configuration at
-    // startup (this also removes timers of deleted rules).
-    if let Err(error) = schedule::sync(&config.rules) {
-        logln(&format!("schedule: {error}"));
-    }
+    // The systemd units are synced by Scheduler.apply() once the window is
+    // up; doing it here would delay the first paint with several systemctl
+    // calls.
 
     // The engine creates the QGuiApplication; a QTranslator can only be
     // installed afterwards, but before the QML file is loaded.
     let mut engine = QmlEngine::new();
     i18n::install(&config::resolve_language(&config.language));
     activity::install();
+    unsafe { kustos_install_window_size_tracker() };
 
     let vault = Vault::default();
     vault.set_timeout_minutes(config.lock_timeout_minutes);
@@ -554,6 +579,21 @@ fn run_gui() {
     }
 
     engine.exec();
+
+    // The C++ tracker captured the window size in aboutToQuit, which fires
+    // for both the title-bar close button and App.quit() (menu / Ctrl+Q).
+    let width = unsafe { kustos_window_width() };
+    let height = unsafe { kustos_window_height() };
+    if width >= 640 && height >= 480 {
+        let mut config = Config::load();
+        let width = width as u32;
+        let height = height as u32;
+        if config.window_width != width || config.window_height != height {
+            config.window_width = width;
+            config.window_height = height;
+            let _ = config.save();
+        }
+    }
 }
 
 #[cfg(test)]

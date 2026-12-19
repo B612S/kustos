@@ -321,6 +321,7 @@ TRANSLATIONS: dict[str, tuple[str, str]] = {
     ),
     "menu_stop_rule": ("Stop Backup", "Остановить копирование"),
     "menu_edit_rule": ("Edit Rule…", "Настроить правило…"),
+    "menu_duplicate_rule": ("Duplicate Rule…", "Дублировать правило…"),
     "menu_pause_rule": ("Pause Rule", "Приостановить правило"),
     "menu_enable_rule": ("Enable Rule", "Включить правило"),
     "menu_delete_rule": ("Delete Rule…", "Удалить правило…"),
@@ -329,13 +330,20 @@ TRANSLATIONS: dict[str, tuple[str, str]] = {
         "Delete the rule “%1”? Its snapshots stay in the repository and appear under Other Backups.",
         "Удалить правило «%1»? Его снимки останутся в репозитории и появятся в «Других копиях».",
     ),
-    "rules_scheduled": ("Scheduled: %1 rule(s)", "По расписанию: %1"),
+    "rules_scheduled": ("Scheduled timers: %1", "Таймеров по расписанию: %1"),
     "rules_empty": ("No backup rules", "Нет правил копирования"),
     "rules_empty_hint": (
         "Add a rule to choose what is copied, what is skipped and when it runs.",
         "Добавьте правило: что копировать, что пропускать и когда запускать.",
     ),
     "rule_add": ("New Rule", "Новое правило"),
+    "rule_add_hint": ("Create an empty rule", "Создать пустое правило"),
+    "rule_duplicate": ("Duplicate Rule", "Дублировать правило"),
+    "rule_duplicate_hint": (
+        "Create another rule with the same folders and schedules",
+        "Создать ещё одно правило с теми же папками и расписаниями",
+    ),
+    "rule_copy_name": ("Copy of %1", "Копия %1"),
     "rule_new_name": ("New rule", "Новое правило"),
     "rule_untitled": ("Untitled rule", "Без названия"),
     "rule_paused": ("paused", "на паузе"),
@@ -348,21 +356,81 @@ TRANSLATIONS: dict[str, tuple[str, str]] = {
     "rule_automatic": ("Automatic", "Автоматически"),
     "rule_schedule_title": ("Schedule", "Расписание"),
     "rule_schedule_hint": (
-        "Installed as a systemd user service and timer. The saved credential — "
-        "the viewing password or the generated backup key — is passed to the "
-        "service, so the window does not have to be open.",
-        "Устанавливается как служба и таймер systemd. Службе передаётся "
-        "сохранённый credential — пароль для просмотра или сгенерированный ключ "
-        "копии, — поэтому окно приложения не нужно.",
+        "A rule can have several independent schedules; each works with the "
+        "rule's folders and exclusions and gets its own systemd timer. The "
+        "saved credential is passed to the service, so the window does not "
+        "have to be open.",
+        "У правила может быть несколько независимых расписаний: все используют "
+        "папки и исключения правила, и для каждого создаётся свой таймер "
+        "systemd. Службе передаётся сохранённый credential, поэтому окно "
+        "приложения не нужно.",
+    ),
+    "rule_schedule_number": ("Schedule %1", "Расписание %1"),
+    "rule_schedule_remove": ("Remove schedule", "Удалить расписание"),
+    "rule_schedule_add": ("Add Schedule", "Добавить расписание"),
+    "rule_schedule_ac_hint": (
+        "Applies to the whole rule: the shared systemd service waits for AC power.",
+        "Относится ко всему правилу: общая служба systemd ждёт питания от сети.",
     ),
     "rule_schedule_off": ("No schedule", "Без расписания"),
     "rule_mode_interval": ("Every N minutes", "Каждые N минут"),
     "rule_mode_daily": ("Daily", "Ежедневно"),
     "rule_mode_weekly": ("Certain days", "По дням недели"),
+    "rule_repeat_interval": ("Every N minutes", "Каждые N минут"),
+    "rule_repeat_daily": ("Every day", "Каждый день"),
+    "rule_repeat_weekdays": ("Weekdays (Mon–Fri)", "По будням (Пн–Пт)"),
+    "rule_repeat_weekends": ("Weekends", "По выходным"),
+    "rule_repeat_custom": ("Selected weekdays", "Выбранные дни недели"),
+    "rule_repeat_monthly": ("Days of the month", "Дни месяца"),
+    "rule_unit_minutes": ("min", "мин"),
+    "rule_unit_hours": ("h", "ч"),
+    "rule_unit_days": ("days", "дн."),
+    "rule_interval_hint": (
+        "Counted from the previous run, not from a clock time; the first run "
+        "starts about five minutes after the timer is installed.",
+        "Отсчитывается от предыдущего запуска, а не от времени суток; первый "
+        "запуск — примерно через пять минут после установки таймера.",
+    ),
+    "rule_times_title": ("Times", "Время запуска"),
+    "rule_add_time": ("Add Time", "Добавить время"),
+    "rule_time_remove": ("Remove time", "Убрать время"),
+    "rule_monthly_every": ("Every", "Каждый"),
+    "rule_monthly_every_suffix": (
+        "day(s) of the month, starting on the 1st",
+        "день месяца, начиная с 1-го",
+    ),
+    "rule_monthly_every_hint": (
+        "This restarts on the 1st of every month, so the last gap may be shorter.",
+        "Счёт начинается заново 1-го числа каждого месяца, поэтому последний "
+        "промежуток может быть короче.",
+    ),
+    "rule_add_monthday": ("Add Day", "Добавить день"),
+    "rule_monthday_hint": (
+        "Months without the chosen day are skipped (for example, the 31st).",
+        "Месяцы, в которых нет выбранного дня, пропускаются (например, 31-е).",
+    ),
+    "rule_monthday_value": ("Day %1", "%1-е"),
+    "rule_monthday_remove": ("Remove day", "Убрать день"),
+    "rule_schedule_delay": ("Random delay up to", "Случайная задержка до"),
+    "rule_off": ("off", "выкл."),
+    "rule_schedule_catch_up": (
+        "Run a missed backup after the computer was off",
+        "Догонять пропущенную копию после выключения компьютера",
+    ),
+    "rule_schedule_only_on_ac": ("Only on AC power", "Только от сети питания"),
+    "rule_next_runs": ("Next: %1", "Далее: %1"),
     "rule_minutes_value": ("%1 min", "%1 мин"),
     "rule_daily_at": ("Daily at %1", "Ежедневно в %1"),
+    "rule_weekdays_at": ("Weekdays at %1", "По будням в %1"),
+    "rule_weekends_at": ("Weekends at %1", "По выходным в %1"),
     "rule_weekly_at": ("Weekly on %1 at %2", "%1 в %2"),
+    "rule_monthly_at": ("Monthly on days %1 at %2", "По дням месяца %1 в %2"),
+    "rule_monthly_every_at": (
+        "Every %1 days of the month at %2",
+        "Каждый %1-й день месяца в %2",
+    ),
     "rule_every_day": ("every day", "каждый день"),
+    "schedule_every_days": ("Every %1 d", "Каждые %1 дн."),
     "weekday_short_mon": ("Mon", "Пн"),
     "weekday_short_tue": ("Tue", "Вт"),
     "weekday_short_wed": ("Wed", "Ср"),
@@ -540,6 +608,18 @@ TRANSLATIONS: dict[str, tuple[str, str]] = {
     "settings_keep_hourly": ("Keep hourly snapshots for (hours)", "Хранить почасовые (часов)"),
     "settings_keep_daily": ("Keep daily snapshots for (days)", "Хранить ежедневные (дней)"),
     "settings_keep_weekly": ("Keep weekly snapshots for (weeks)", "Хранить еженедельные (недель)"),
+    "settings_max_snapshots": (
+        "Maximum snapshots per rule (0 = no limit)",
+        "Максимум снимков на правило (0 — без ограничения)",
+    ),
+    "settings_max_snapshots_hint": (
+        "Snapshots beyond this count are deleted even if the hourly, daily and weekly "
+        "policy would keep them. Pinned snapshots are always kept and do not count "
+        "toward the maximum.",
+        "Снимки сверх этого количества удаляются, даже если почасовое, ежедневное или "
+        "еженедельное хранение оставило бы их. Закреплённые снимки сохраняются всегда "
+        "и в максимум не считаются.",
+    ),
     "settings_prune_now": ("Prune Now", "Проредить сейчас"),
     "settings_prune_title": ("Delete %1 snapshot(s)?", "Удалить снимков: %1?"),
     "settings_prune_message": (

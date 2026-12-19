@@ -1,18 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 B612S <sem.alimov@inbox.ru>
 
-//! One systemd user service and timer per scheduled rule.
+//! One systemd user service per scheduled rule and one timer per enabled
+//! schedule entry.
 //!
-//! The service runs `kustos --backup --rule <id> --quiet`, so the application
-//! does the backup in its command-line mode even when the window is closed.
-//! The rule's password is handed to the service as a systemd credential
+//! The shared service runs `kustos --backup --rule <id> --quiet`, so the
+//! application does the backup in its command-line mode even when the window
+//! is closed. The rule's password is handed to it as a systemd credential
 //! (`LoadCredentialEncrypted=`), not as a plain environment variable.
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::config::{BackupRule, SCHEDULE_DAILY, SCHEDULE_WEEKLY};
+use crate::config::{
+    BackupRule, RuleSchedule, DAYS_CUSTOM, DAYS_EVERY, DAYS_MONTHLY, DAYS_WEEKDAYS,
+    DAYS_WEEKENDS, SCHEDULE_CALENDAR, SCHEDULE_INTERVAL,
+};
 use crate::paths;
 
 const UNIT_PREFIX: &str = "kustos-backup-";
@@ -193,8 +197,8 @@ fn service_name(rule_id: &str) -> String {
     format!("{UNIT_PREFIX}{rule_id}.service")
 }
 
-fn timer_name(rule_id: &str) -> String {
-    format!("{UNIT_PREFIX}{rule_id}.timer")
+fn timer_name(rule_id: &str, index: usize) -> String {
+    format!("{UNIT_PREFIX}{rule_id}-{index}.timer")
 }
 
 fn unit_description(rule: &BackupRule) -> String {
@@ -230,6 +234,11 @@ fn service_body(rule: &BackupRule, kind: CredentialKind) -> String {
             unit_path(&plain_credential_path(&rule.id))
         ),
     };
+    let power = if rule.only_on_ac {
+        "ConditionACPower=true\n"
+    } else {
+        ""
+    };
     format!(
         "[Unit]\n\
          Description={}\n\
@@ -238,6 +247,7 @@ fn service_body(rule: &BackupRule, kind: CredentialKind) -> String {
          Type=exec\n\
          ExecStart=\"{}\" --backup --rule {} --quiet\n\
          {}\n\
+         {}\
          Nice=10\n\
          IOSchedulingClass=idle\n\
          Restart=on-failure\n\
@@ -245,46 +255,107 @@ fn service_body(rule: &BackupRule, kind: CredentialKind) -> String {
         unit_description(rule),
         executable(),
         rule.id,
-        load
+        load,
+        power
     )
 }
 
-fn weekday_names(days: &[u32]) -> String {
-    const NAMES: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-    let mut names: Vec<&str> = Vec::new();
-    for day in 1..=7u32 {
-        if days.contains(&day) {
-            names.push(NAMES[(day - 1) as usize]);
+/// Calendar date field for a schedule: `*-*-*`, `Mon..Fri`, `Sat,Sun`,
+/// `Mon,Wed,Fri`, `*-*-1,15` or `*-*-1/3`.
+fn date_spec(schedule: &RuleSchedule) -> String {
+    match schedule.days.as_str() {
+        DAYS_WEEKDAYS => "Mon..Fri".to_string(),
+        DAYS_WEEKENDS => "Sat,Sun".to_string(),
+        DAYS_CUSTOM => weekday_spec(&schedule.weekdays),
+        DAYS_MONTHLY => {
+            if schedule.monthday_step > 1 {
+                format!("*-*-1/{}", schedule.monthday_step)
+            } else if schedule.monthdays.is_empty() {
+                "*-*-*".to_string()
+            } else {
+                let days: Vec<String> = schedule.monthdays.iter().map(u32::to_string).collect();
+                format!("*-*-{}", days.join(","))
+            }
         }
+        DAYS_EVERY => "*-*-*".to_string(),
+        _ => "*-*-*".to_string(),
     }
-    if names.len() == 7 {
-        "*-*-*".to_string()
-    } else {
-        names.join(",")
+}
+
+/// Weekday field with consecutive days collapsed into ranges, e.g.
+/// `Mon..Fri` or `Mon,Wed,Fri`.
+fn weekday_spec(days: &[u32]) -> String {
+    const NAMES: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+    let mut days: Vec<u32> = days
+        .iter()
+        .copied()
+        .filter(|day| (1..=7).contains(day))
+        .collect();
+    days.sort_unstable();
+    days.dedup();
+    if days.is_empty() || days.len() == 7 {
+        return "*-*-*".to_string();
     }
+    let mut parts: Vec<String> = Vec::new();
+    let mut index = 0;
+    while index < days.len() {
+        let start = days[index];
+        let mut end = start;
+        while index + 1 < days.len() && days[index + 1] == end + 1 {
+            index += 1;
+            end = days[index];
+        }
+        if end - start >= 2 {
+            parts.push(format!(
+                "{}..{}",
+                NAMES[(start - 1) as usize],
+                NAMES[(end - 1) as usize]
+            ));
+        } else if start == end {
+            parts.push(NAMES[(start - 1) as usize].to_string());
+        } else {
+            parts.push(NAMES[(start - 1) as usize].to_string());
+            parts.push(NAMES[(end - 1) as usize].to_string());
+        }
+        index += 1;
+    }
+    parts.join(",")
 }
 
 /// The `[Timer]` section. Kept separate so it can be unit tested without
 /// systemd present.
-fn timer_section(rule: &BackupRule) -> String {
-    match rule.schedule.mode.as_str() {
-        SCHEDULE_DAILY => format!(
-            "OnCalendar=*-*-* {}:00\nPersistent=true\nAccuracySec=1min\n",
-            rule.schedule.time
-        ),
-        SCHEDULE_WEEKLY => format!(
-            "OnCalendar={} {}:00\nPersistent=true\nAccuracySec=1min\n",
-            weekday_names(&rule.schedule.weekdays),
-            rule.schedule.time
-        ),
-        _ => format!(
-            "OnActiveSec=5min\nOnUnitActiveSec={}min\nAccuracySec=1min\nPersistent=true\n",
-            rule.schedule.minutes
-        ),
+fn timer_section(schedule: &RuleSchedule) -> String {
+    let mut lines = String::new();
+    if schedule.mode == SCHEDULE_INTERVAL {
+        lines.push_str("OnActiveSec=5min\n");
+        lines.push_str(&format!("OnUnitActiveSec={}min\n", schedule.minutes));
+    } else if schedule.mode == SCHEDULE_CALENDAR {
+        let dates = date_spec(schedule);
+        // One line per clock time keeps the generated units readable and lets
+        // systemd report each elapse separately.
+        for time in &schedule.times {
+            lines.push_str(&format!("OnCalendar={dates} {time}:00\n"));
+        }
+        if schedule.catch_up {
+            lines.push_str("Persistent=true\n");
+        }
     }
+    if schedule.delay_minutes > 0 {
+        lines.push_str(&format!(
+            "RandomizedDelaySec={}min\n",
+            schedule.delay_minutes
+        ));
+    }
+    lines.push_str("AccuracySec=1min\n");
+    lines
 }
 
-fn timer_body(rule: &BackupRule) -> String {
+fn timer_body(rule: &BackupRule, schedule: &RuleSchedule, index: usize) -> String {
+    let description = if rule.schedules.len() > 1 {
+        format!("{} [{}]", unit_description(rule), index + 1)
+    } else {
+        unit_description(rule)
+    };
     format!(
         "[Unit]\n\
          Description={}\n\
@@ -294,16 +365,16 @@ fn timer_body(rule: &BackupRule) -> String {
          {}\n\
          [Install]\n\
          WantedBy=timers.target\n",
-        unit_description(rule),
+        description,
         service_name(&rule.id),
-        timer_section(rule)
+        timer_section(schedule)
     )
 }
 
 fn scheduled_rules(rules: &[BackupRule]) -> Vec<&BackupRule> {
     rules
         .iter()
-        .filter(|rule| rule.enabled && rule.schedule.enabled && !rule.id.is_empty())
+        .filter(|rule| rule.enabled && rule.has_enabled_schedule() && !rule.id.is_empty())
         .collect()
 }
 
@@ -344,10 +415,20 @@ pub fn sync(rules: &[BackupRule]) -> Result<(), String> {
     std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
 
     let mut messages: Vec<String> = Vec::new();
-    let mut installed: Vec<(&BackupRule, CredentialKind)> = Vec::new();
+    // One shared service per rule, one timer per enabled schedule.
+    let mut installed: Vec<(&BackupRule, CredentialKind, Vec<(usize, &RuleSchedule)>)> = Vec::new();
     for rule in scheduled_rules(rules) {
+        let schedules: Vec<(usize, &RuleSchedule)> = rule
+            .schedules
+            .iter()
+            .enumerate()
+            .filter(|(_, schedule)| schedule.enabled)
+            .collect();
+        if schedules.is_empty() {
+            continue;
+        }
         match credential_kind(&rule.id) {
-            Some(kind) => installed.push((rule, kind)),
+            Some(kind) => installed.push((rule, kind, schedules)),
             None => messages.push(format!(
                 "rule '{}': set a backup password to enable automatic backups",
                 if rule.name.trim().is_empty() {
@@ -360,9 +441,11 @@ pub fn sync(rules: &[BackupRule]) -> Result<(), String> {
     }
 
     let mut desired: Vec<String> = Vec::new();
-    for (rule, _) in &installed {
+    for (rule, _, schedules) in &installed {
         desired.push(service_name(&rule.id));
-        desired.push(timer_name(&rule.id));
+        for (index, _) in schedules {
+            desired.push(timer_name(&rule.id, *index));
+        }
     }
     for name in our_unit_files(&directory) {
         if !desired.contains(&name) || name == LEGACY_TEMPLATE {
@@ -370,20 +453,27 @@ pub fn sync(rules: &[BackupRule]) -> Result<(), String> {
         }
     }
 
-    for (rule, kind) in &installed {
+    for (rule, kind, schedules) in &installed {
         std::fs::write(directory.join(service_name(&rule.id)), service_body(rule, *kind))
             .map_err(|error| error.to_string())?;
-        std::fs::write(directory.join(timer_name(&rule.id)), timer_body(rule))
+        for (index, schedule) in schedules {
+            std::fs::write(
+                directory.join(timer_name(&rule.id, *index)),
+                timer_body(rule, schedule, *index),
+            )
             .map_err(|error| error.to_string())?;
+        }
     }
 
     if let Err(error) = systemctl(&["daemon-reload"]) {
         messages.push(error);
     }
-    for (rule, _) in &installed {
-        let timer = timer_name(&rule.id);
-        if let Err(error) = systemctl(&["enable", "--now", &timer]) {
-            messages.push(format!("{timer}: {error}"));
+    for (rule, _, schedules) in &installed {
+        for (index, _) in schedules {
+            let timer = timer_name(&rule.id, *index);
+            if let Err(error) = systemctl(&["enable", "--now", &timer]) {
+                messages.push(format!("{timer}: {error}"));
+            }
         }
     }
     if messages.is_empty() {
@@ -411,20 +501,21 @@ pub fn scheduled_count() -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::RuleSchedule;
+    use crate::config::{DAYS_CUSTOM, DAYS_MONTHLY, DAYS_WEEKDAYS};
+    use chrono::NaiveDate;
 
-    fn rule(mode: &str) -> BackupRule {
+    fn rule() -> BackupRule {
         BackupRule {
             id: "r1".into(),
             name: "Work".into(),
             enabled: true,
-            schedule: RuleSchedule {
+            schedules: vec![RuleSchedule {
                 enabled: true,
-                mode: mode.to_string(),
-                minutes: 30,
-                time: "07:05".into(),
-                weekdays: vec![3, 1, 5],
-            },
+                mode: SCHEDULE_CALENDAR.into(),
+                times: vec!["07:05".into()],
+                days: DAYS_EVERY.into(),
+                ..Default::default()
+            }],
             key_id: "a1b2c3d4".into(),
             ..Default::default()
         }
@@ -432,50 +523,108 @@ mod tests {
 
     #[test]
     fn interval_timer_uses_minutes() {
-        let section = timer_section(&rule("interval"));
+        let mut rule = rule();
+        rule.schedules[0].mode = SCHEDULE_INTERVAL.into();
+        rule.schedules[0].minutes = 30;
+        let section = timer_section(&rule.schedules[0]);
         assert!(section.contains("OnUnitActiveSec=30min"));
         assert!(!section.contains("OnCalendar"));
+        assert!(!section.contains("Persistent"));
     }
 
     #[test]
-    fn daily_timer_uses_the_clock_time() {
-        let section = timer_section(&rule(SCHEDULE_DAILY));
-        assert!(section.contains("OnCalendar=*-*-* 07:05:00"));
+    fn daily_timer_uses_every_clock_time() {
+        let mut rule = rule();
+        rule.schedules[0].times = vec!["18:00".into(), "02:00".into()];
+        let section = timer_section(&rule.schedules[0]);
+        assert!(section.contains("OnCalendar=*-*-* 18:00:00"));
+        assert!(section.contains("OnCalendar=*-*-* 02:00:00"));
+        assert!(section.contains("Persistent=true"));
     }
 
     #[test]
     fn weekly_timer_lists_selected_weekdays() {
-        let section = timer_section(&rule(SCHEDULE_WEEKLY));
+        let mut rule = rule();
+        rule.schedules[0].days = DAYS_CUSTOM.into();
+        rule.schedules[0].weekdays = vec![3, 1, 5];
+        let section = timer_section(&rule.schedules[0]);
         assert!(section.contains("OnCalendar=Mon,Wed,Fri 07:05:00"));
     }
 
     #[test]
+    fn weekdays_and_weekends_presets_are_compact() {
+        let mut weekdays = rule();
+        weekdays.schedules[0].days = DAYS_WEEKDAYS.into();
+        assert!(timer_section(&weekdays.schedules[0]).contains("OnCalendar=Mon..Fri 07:05:00"));
+
+        let mut weekends = rule();
+        weekends.schedules[0].days = DAYS_WEEKENDS.into();
+        assert!(timer_section(&weekends.schedules[0]).contains("OnCalendar=Sat,Sun 07:05:00"));
+    }
+
+    #[test]
     fn weekly_timer_with_all_days_is_daily() {
-        let mut rule = rule(SCHEDULE_WEEKLY);
-        rule.schedule.weekdays = vec![1, 2, 3, 4, 5, 6, 7];
-        assert!(timer_section(&rule).contains("OnCalendar=*-*-* 07:05:00"));
+        let mut rule = rule();
+        rule.schedules[0].days = DAYS_CUSTOM.into();
+        rule.schedules[0].weekdays = vec![1, 2, 3, 4, 5, 6, 7];
+        assert!(timer_section(&rule.schedules[0]).contains("OnCalendar=*-*-* 07:05:00"));
+    }
+
+    #[test]
+    fn monthly_timer_supports_a_day_list() {
+        let mut rule = rule();
+        rule.schedules[0].days = DAYS_MONTHLY.into();
+        rule.schedules[0].times = vec!["02:00".into(), "18:00".into()];
+        rule.schedules[0].monthdays = vec![1, 15, 31];
+        let section = timer_section(&rule.schedules[0]);
+        assert!(section.contains("OnCalendar=*-*-1,15,31 02:00:00"));
+        assert!(section.contains("OnCalendar=*-*-1,15,31 18:00:00"));
+    }
+
+    #[test]
+    fn monthly_timer_supports_every_nth_day() {
+        let mut rule = rule();
+        rule.schedules[0].days = DAYS_MONTHLY.into();
+        rule.schedules[0].monthday_step = 3;
+        assert!(timer_section(&rule.schedules[0]).contains("OnCalendar=*-*-1/3 07:05:00"));
+    }
+
+    #[test]
+    fn random_delay_is_written_when_requested() {
+        let mut rule = rule();
+        rule.schedules[0].delay_minutes = 20;
+        assert!(timer_section(&rule.schedules[0]).contains("RandomizedDelaySec=20min"));
+        rule.schedules[0].delay_minutes = 0;
+        assert!(!timer_section(&rule.schedules[0]).contains("RandomizedDelaySec"));
+    }
+
+    #[test]
+    fn catch_up_can_be_disabled() {
+        let mut rule = rule();
+        rule.schedules[0].catch_up = false;
+        assert!(!timer_section(&rule.schedules[0]).contains("Persistent=true"));
     }
 
     #[test]
     fn disabled_rules_have_no_timer() {
-        let mut rule = rule(SCHEDULE_DAILY);
-        rule.schedule.enabled = false;
+        let mut rule = rule();
+        rule.schedules[0].enabled = false;
         assert!(scheduled_rules(&[rule]).is_empty());
     }
 
     #[test]
-    fn each_rule_gets_its_own_service_and_timer() {
-        let rule = rule(SCHEDULE_DAILY);
+    fn each_rule_gets_a_service_and_each_schedule_a_timer() {
+        let rule = rule();
         assert_eq!(service_name("r1"), "kustos-backup-r1.service");
-        assert_eq!(timer_name("r1"), "kustos-backup-r1.timer");
-        let timer = timer_body(&rule);
+        assert_eq!(timer_name("r1", 0), "kustos-backup-r1-0.timer");
+        let timer = timer_body(&rule, &rule.schedules[0], 0);
         assert!(timer.contains("Unit=kustos-backup-r1.service"));
         assert!(timer.contains("WantedBy=timers.target"));
     }
 
     #[test]
     fn the_encrypted_service_uses_a_systemd_credential() {
-        let rule = rule(SCHEDULE_DAILY);
+        let rule = rule();
         let service = service_body(&rule, CredentialKind::Encrypted);
         assert!(service.contains("--backup --rule r1 --quiet"));
         assert!(service.contains("LoadCredentialEncrypted=kustos-password:"));
@@ -484,5 +633,83 @@ mod tests {
 
         let plain = service_body(&rule, CredentialKind::Plain);
         assert!(plain.contains("LoadCredential=kustos-password:"));
+    }
+
+    #[test]
+    fn ac_power_condition_is_added_to_the_service() {
+        let mut rule = rule();
+        rule.only_on_ac = true;
+        assert!(service_body(&rule, CredentialKind::Encrypted).contains("ConditionACPower=true"));
+    }
+
+    #[test]
+    fn each_schedule_gets_its_own_timer_and_description() {
+        let mut rule = rule();
+        let mut second = rule.schedules[0].clone();
+        second.days = DAYS_WEEKDAYS.into();
+        rule.schedules.push(second);
+        assert_eq!(timer_name("r1", 1), "kustos-backup-r1-1.timer");
+        let first = timer_body(&rule, &rule.schedules[0], 0);
+        let second = timer_body(&rule, &rule.schedules[1], 1);
+        assert!(first.contains("Kustos backup: Work (r1) [1]"));
+        assert!(second.contains("Kustos backup: Work (r1) [2]"));
+        assert!(first.contains("Unit=kustos-backup-r1.service"));
+        assert!(second.contains("Unit=kustos-backup-r1.service"));
+    }
+
+    #[test]
+    fn a_rule_is_scheduled_when_any_entry_is_enabled() {
+        let mut rule = rule();
+        rule.schedules[0].enabled = false;
+        let mut second = rule.schedules[0].clone();
+        second.enabled = true;
+        rule.schedules.push(second);
+        assert!(rule.has_enabled_schedule());
+        assert_eq!(scheduled_rules(&[rule]).len(), 1);
+    }
+
+    #[test]
+    fn next_runs_cover_multiple_times_and_selected_weekdays() {
+        let mut rule = rule();
+        rule.schedules[0].days = DAYS_CUSTOM.into();
+        rule.schedules[0].weekdays = vec![3, 6];
+        rule.schedules[0].times = vec!["02:00".into(), "18:00".into()];
+        let from = NaiveDate::from_ymd_opt(2026, 11, 22)
+            .unwrap()
+            .and_hms_opt(12, 0, 0)
+            .unwrap();
+        let runs = rule.schedules[0].next_runs_naive(from, 4);
+        assert_eq!(runs.len(), 4);
+        assert_eq!(runs[0].to_string(), "2026-11-25 02:00:00");
+        assert_eq!(runs[1].to_string(), "2026-11-25 18:00:00");
+        assert_eq!(runs[2].to_string(), "2026-11-28 02:00:00");
+        assert_eq!(runs[3].to_string(), "2026-11-28 18:00:00");
+    }
+
+    #[test]
+    fn next_runs_for_weekdays_skip_the_weekend() {
+        let mut rule = rule();
+        rule.schedules[0].days = DAYS_WEEKDAYS.into();
+        let from = NaiveDate::from_ymd_opt(2026, 11, 27)
+            .unwrap()
+            .and_hms_opt(20, 0, 0)
+            .unwrap();
+        let runs = rule.schedules[0].next_runs_naive(from, 1);
+        assert_eq!(runs[0].to_string(), "2026-11-30 07:05:00");
+    }
+
+    #[test]
+    fn next_runs_for_every_third_day_restart_each_month() {
+        let mut rule = rule();
+        rule.schedules[0].days = DAYS_MONTHLY.into();
+        rule.schedules[0].monthday_step = 3;
+        let from = NaiveDate::from_ymd_opt(2026, 11, 22)
+            .unwrap()
+            .and_hms_opt(12, 0, 0)
+            .unwrap();
+        let runs = rule.schedules[0].next_runs_naive(from, 3);
+        assert_eq!(runs[0].to_string(), "2026-11-25 07:05:00");
+        assert_eq!(runs[1].to_string(), "2026-11-28 07:05:00");
+        assert_eq!(runs[2].to_string(), "2026-12-01 07:05:00");
     }
 }

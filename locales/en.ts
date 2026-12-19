@@ -34,18 +34,19 @@
 <message><source>backup_pattern_placeholder</source><translation>Pattern, e.g. *.log, node_modules or ~/.cache/**</translation></message>
 <message><source>backup_recommended_hint</source><translation>Adds caches, the KDE file index (baloo) and other rebuildable data</translation></message>
 <message><source>backup_title</source><translation>Backup Rule</translation></message>
+<message><source>rule_add</source><translation>New Rule</translation></message>
+<message><source>rule_add_hint</source><translation>Create an empty rule</translation></message>
 <message><source>rule_advanced</source><translation>Advanced</translation></message>
 <message><source>rule_automatic</source><translation>Automatic</translation></message>
+<message><source>rule_duplicate</source><translation>Duplicate Rule</translation></message>
+<message><source>rule_duplicate_hint</source><translation>Create another rule with the same folders and schedules</translation></message>
 <message><source>rule_enabled</source><translation>Enabled</translation></message>
 <message><source>rule_exclude_larger</source><translation>Skip files larger than</translation></message>
 <message><source>rule_exclude_larger_hint</source><translation>Rustic size suffix: K, M, G, T. Empty means no limit.</translation></message>
 <message><source>rule_exclude_larger_placeholder</source><translation>e.g. 2G</translation></message>
-<message><source>rule_minutes_value</source><translation>%1 min</translation></message>
-<message><source>rule_mode_daily</source><translation>Daily</translation></message>
-<message><source>rule_mode_interval</source><translation>Every N minutes</translation></message>
-<message><source>rule_mode_weekly</source><translation>Certain days</translation></message>
 <message><source>rule_name_placeholder</source><translation>Rule name</translation></message>
 <message><source>rule_new_name</source><translation>New rule</translation></message>
+<message><source>rule_next_runs</source><translation>Next: %1</translation></message>
 <message><source>rule_no_excludes</source><translation>Nothing is excluded</translation></message>
 <message><source>rule_one_filesystem</source><translation>Stay on one filesystem</translation></message>
 <message><source>rule_one_filesystem_hint</source><translation>Skip mounted disks inside a source instead of following them.</translation></message>
@@ -60,21 +61,15 @@
 <message><source>rule_password_unattended_ready</source><translation>Automatic backups can run without the window (systemd credential ready).</translation></message>
 <message><source>rule_remove_exclude</source><translation>Remove exclusion</translation></message>
 <message><source>rule_remove_source</source><translation>Remove folder</translation></message>
-<message><source>rule_schedule_hint</source><translation>Installed as a systemd user service and timer. The saved credential — the viewing password or the generated backup key — is passed to the service, so the window does not have to be open.</translation></message>
+<message><source>rule_schedule_ac_hint</source><translation>Applies to the whole rule: the shared systemd service waits for AC power.</translation></message>
+<message><source>rule_schedule_add</source><translation>Add Schedule</translation></message>
+<message><source>rule_schedule_hint</source><translation>A rule can have several independent schedules; each works with the rule's folders and exclusions and gets its own systemd timer. The saved credential is passed to the service, so the window does not have to be open.</translation></message>
 <message><source>rule_schedule_needs_password</source><translation>Run a backup once first: the systemd service needs a saved credential.</translation></message>
+<message><source>rule_schedule_only_on_ac</source><translation>Only on AC power</translation></message>
 <message><source>rule_schedule_title</source><translation>Schedule</translation></message>
-<message><source>rule_time_hint</source><translation>24-hour, HH:MM</translation></message>
-<message><source>rule_time_placeholder</source><translation>HH:MM</translation></message>
 <message><source>rules_hint</source><translation>This rule defines what is copied, what is excluded and when it runs. Changes are saved immediately.</translation></message>
-<message><source>rules_scheduled</source><translation>Scheduled: %1 rule(s)</translation></message>
+<message><source>rules_scheduled</source><translation>Scheduled timers: %1</translation></message>
 <message><source>rules_title</source><translation>What and when to back up</translation></message>
-<message><source>weekday_short_fri</source><translation>Fri</translation></message>
-<message><source>weekday_short_mon</source><translation>Mon</translation></message>
-<message><source>weekday_short_sat</source><translation>Sat</translation></message>
-<message><source>weekday_short_sun</source><translation>Sun</translation></message>
-<message><source>weekday_short_thu</source><translation>Thu</translation></message>
-<message><source>weekday_short_tue</source><translation>Tue</translation></message>
-<message><source>weekday_short_wed</source><translation>Wed</translation></message>
 </context>
 <context>
 <name>Main</name>
@@ -97,6 +92,7 @@
 <message><source>delete_rule_title</source><translation>Delete Rule</translation></message>
 <message><source>delete_snapshot_message</source><translation>Delete snapshot %1? Files that exist only in this snapshot cannot be recovered.</translation></message>
 <message><source>delete_snapshot_title</source><translation>Delete Snapshot</translation></message>
+<message><source>rule_copy_name</source><translation>Copy of %1</translation></message>
 <message><source>rule_new_name</source><translation>New rule</translation></message>
 <message><source>rule_untitled</source><translation>Untitled rule</translation></message>
 <message><source>rules_empty</source><translation>No backup rules</translation></message>
@@ -150,6 +146,7 @@
 <message><source>action_back_up_now</source><translation>Back Up Now</translation></message>
 <message><source>action_stop_backup</source><translation>Stop Backup</translation></message>
 <message><source>menu_delete_rule</source><translation>Delete Rule…</translation></message>
+<message><source>menu_duplicate_rule</source><translation>Duplicate Rule…</translation></message>
 <message><source>menu_edit_rule</source><translation>Edit Rule…</translation></message>
 <message><source>menu_enable_rule</source><translation>Enable Rule</translation></message>
 <message><source>menu_pause_rule</source><translation>Pause Rule</translation></message>
@@ -159,19 +156,71 @@
 <message><source>rule_every_day</source><translation>every day</translation></message>
 <message><source>rule_last_backup</source><translation>last %1</translation></message>
 <message><source>rule_locked</source><translation>Locked</translation></message>
+<message><source>rule_monthly_at</source><translation>Monthly on days %1 at %2</translation></message>
+<message><source>rule_monthly_every_at</source><translation>Every %1 days of the month at %2</translation></message>
 <message><source>rule_no_password</source><translation>No viewing password</translation></message>
 <message><source>rule_paused</source><translation>paused</translation></message>
 <message><source>rule_schedule_off</source><translation>No schedule</translation></message>
 <message><source>rule_untitled</source><translation>Untitled rule</translation></message>
+<message><source>rule_weekdays_at</source><translation>Weekdays at %1</translation></message>
+<message><source>rule_weekends_at</source><translation>Weekends at %1</translation></message>
 <message><source>rule_weekly_at</source><translation>Weekly on %1 at %2</translation></message>
 <message><source>rules_count</source><translation>Rules: %1</translation></message>
 <message><source>rules_empty_panel_hint</source><translation>No rules yet. Add one to choose what is copied and when.</translation></message>
 <message><source>rules_other_hint</source><translation>Snapshots without a matching rule</translation></message>
 <message><source>rules_panel_hint</source><translation>Pick a rule to see its snapshots. Right-click for actions.</translation></message>
 <message><source>rules_panel_title</source><translation>Rules</translation></message>
+<message><source>schedule_every_days</source><translation>Every %1 d</translation></message>
 <message><source>schedule_every_hours</source><translation>Every %1 h</translation></message>
 <message><source>schedule_every_minutes</source><translation>Every %1 min</translation></message>
 <message><source>timeline_count</source><translation>%1 snapshot(s)</translation></message>
+<message><source>weekday_short_fri</source><translation>Fri</translation></message>
+<message><source>weekday_short_mon</source><translation>Mon</translation></message>
+<message><source>weekday_short_sat</source><translation>Sat</translation></message>
+<message><source>weekday_short_sun</source><translation>Sun</translation></message>
+<message><source>weekday_short_thu</source><translation>Thu</translation></message>
+<message><source>weekday_short_tue</source><translation>Tue</translation></message>
+<message><source>weekday_short_wed</source><translation>Wed</translation></message>
+</context>
+<context>
+<name>ScheduleEditor</name>
+<message><source>rule_add_monthday</source><translation>Add Day</translation></message>
+<message><source>rule_add_time</source><translation>Add Time</translation></message>
+<message><source>rule_daily_at</source><translation>Daily at %1</translation></message>
+<message><source>rule_enabled</source><translation>Enabled</translation></message>
+<message><source>rule_every_day</source><translation>every day</translation></message>
+<message><source>rule_interval_hint</source><translation>Counted from the previous run, not from a clock time; the first run starts about five minutes after the timer is installed.</translation></message>
+<message><source>rule_minutes_value</source><translation>%1 min</translation></message>
+<message><source>rule_monthday_hint</source><translation>Months without the chosen day are skipped (for example, the 31st).</translation></message>
+<message><source>rule_monthday_remove</source><translation>Remove day</translation></message>
+<message><source>rule_monthday_value</source><translation>Day %1</translation></message>
+<message><source>rule_monthly_at</source><translation>Monthly on days %1 at %2</translation></message>
+<message><source>rule_monthly_every</source><translation>Every</translation></message>
+<message><source>rule_monthly_every_at</source><translation>Every %1 days of the month at %2</translation></message>
+<message><source>rule_monthly_every_hint</source><translation>This restarts on the 1st of every month, so the last gap may be shorter.</translation></message>
+<message><source>rule_monthly_every_suffix</source><translation>day(s) of the month, starting on the 1st</translation></message>
+<message><source>rule_off</source><translation>off</translation></message>
+<message><source>rule_repeat_custom</source><translation>Selected weekdays</translation></message>
+<message><source>rule_repeat_daily</source><translation>Every day</translation></message>
+<message><source>rule_repeat_interval</source><translation>Every N minutes</translation></message>
+<message><source>rule_repeat_monthly</source><translation>Days of the month</translation></message>
+<message><source>rule_repeat_weekdays</source><translation>Weekdays (Mon–Fri)</translation></message>
+<message><source>rule_repeat_weekends</source><translation>Weekends</translation></message>
+<message><source>rule_schedule_catch_up</source><translation>Run a missed backup after the computer was off</translation></message>
+<message><source>rule_schedule_delay</source><translation>Random delay up to</translation></message>
+<message><source>rule_schedule_number</source><translation>Schedule %1</translation></message>
+<message><source>rule_schedule_remove</source><translation>Remove schedule</translation></message>
+<message><source>rule_time_remove</source><translation>Remove time</translation></message>
+<message><source>rule_times_title</source><translation>Times</translation></message>
+<message><source>rule_unit_days</source><translation>days</translation></message>
+<message><source>rule_unit_hours</source><translation>h</translation></message>
+<message><source>rule_unit_minutes</source><translation>min</translation></message>
+<message><source>rule_weekdays_at</source><translation>Weekdays at %1</translation></message>
+<message><source>rule_weekends_at</source><translation>Weekends at %1</translation></message>
+<message><source>rule_weekly_at</source><translation>Weekly on %1 at %2</translation></message>
+<message><source>schedule_every_days</source><translation>Every %1 d</translation></message>
+<message><source>schedule_every_hours</source><translation>Every %1 h</translation></message>
+<message><source>schedule_every_minutes</source><translation>Every %1 min</translation></message>
 <message><source>weekday_short_fri</source><translation>Fri</translation></message>
 <message><source>weekday_short_mon</source><translation>Mon</translation></message>
 <message><source>weekday_short_sat</source><translation>Sat</translation></message>
@@ -216,6 +265,8 @@
 <message><source>settings_lock_hint</source><translation>Passwords are kept in memory only. After this time without activity in the window they are forgotten again; “Never” keeps them until you quit or lock them yourself.</translation></message>
 <message><source>settings_lock_timeout</source><translation>Lock after inactivity</translation></message>
 <message><source>settings_maintenance</source><translation>Maintenance</translation></message>
+<message><source>settings_max_snapshots</source><translation>Maximum snapshots per rule (0 = no limit)</translation></message>
+<message><source>settings_max_snapshots_hint</source><translation>Snapshots beyond this count are deleted even if the hourly, daily and weekly policy would keep them. Pinned snapshots are always kept and do not count toward the maximum.</translation></message>
 <message><source>settings_nothing_to_prune</source><translation>Nothing to prune</translation></message>
 <message><source>settings_notifications</source><translation>Notify when a backup finishes</translation></message>
 <message><source>settings_open_config</source><translation>Open Config File</translation></message>

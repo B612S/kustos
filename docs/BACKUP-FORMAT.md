@@ -72,6 +72,15 @@ which keeps the newest snapshot of every hour for `H` hours, then the newest of
 every day for `D` days, then the newest of every week for `W` weeks, and prunes
 unreferenced chunks. The newest snapshot is always kept.
 
+After that, Kustos enforces **Settings → Retention → Maximum snapshots per
+rule**. When more snapshots remain than the configured limit (100 by default,
+`0` disables the cap), the oldest unpinned snapshots of that rule are forgotten
+by ID and pruned. Snapshots are grouped by their `kustos-rule:<id>` tag; old
+snapshots without one are grouped by source paths. Pinned snapshots
+(`kustos-pin`) are never deleted by the cap and do not count toward it, so a
+rule can keep pinned snapshots in addition to the maximum. The dry-run preview
+includes the snapshots removed by this step.
+
 ## Restore semantics
 
 Rustic restores one path at a time. Kustos restores it into a staging

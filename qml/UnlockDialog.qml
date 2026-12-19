@@ -19,13 +19,16 @@ Dialog {
     id: dialog
 
     parent: Overlay.overlay
-    modal: true
+    // Not modal: a modal QML popup blocks window resizing on some desktops.
+    // Main.qml puts a dimming, click-blocking backdrop below this dialog and
+    // disables the other cards while it is open.
+    modal: false
     focus: true
     padding: 18
     closePolicy: dialog.busy ? Popup.NoAutoClose : Popup.CloseOnEscape
-    // Above the KustosMenu popups (z: 1000): a password prompt must never be
-    // covered by an older context menu.
-    z: 2000
+    // Above the rule/settings cards (z: 2000) and the context menus: a
+    // password prompt must never be covered by an older popup.
+    z: 2500
 
     width: Math.min(560, (Overlay.overlay ? Overlay.overlay.width : 800) - 40)
     x: Math.max(12, (Overlay.overlay.width - width) / 2)

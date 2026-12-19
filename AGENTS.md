@@ -20,7 +20,9 @@ cargo test                  # unit tests, no display needed
   because the machine also has Qt 5. Never remove that line.
 - `rust/bridge.cpp` is compiled by `build.rs` with `pkg-config` (Qt6Core, Gui,
   Qml, Quick). It installs the `QTranslator`, uses the Qt clipboard and keeps
-  the timestamp of the last user event for the inactivity lock.
+  the timestamp of the last user event for the inactivity lock. It also
+  captures the main window size in `aboutToQuit`; `rust/main.rs` saves it as
+  `window_width`/`window_height` after the event loop ends.
 - Headless UI check (offscreen, no display):
 
   ```bash
@@ -52,19 +54,27 @@ cargo test                  # unit tests, no display needed
 - `rust/objects.rs` — the QObjects exposed to QML: `Config`, `Store`, `Backup`,
   `Restore`, `Browser`, `Scheduler`, `App`. Long jobs run on `std::thread` and
   publish `Arc<Mutex<JobStatus>>`; QML polls with a `Timer` and a JS property.
+  `Scheduler.apply` debounces and runs `schedule::sync` on a worker thread, so
+  checkbox clicks never wait for `systemctl`.
 - `rust/rustic.rs` — process wrapper and JSON parsing (`backup --json-progress`,
   `snapshots --json`, `ls --json --long`, `restore --json-progress`, `forget`).
 - `rust/config.rs` — JSON settings (`~/.config/kustos/kustos.json`), the
-  `BackupRule` list (sources, excludes, per-rule schedule, the rustic key ID),
-  the inactivity-lock timeout, the password mode (`per_rule` / `common`) and
+  `BackupRule` list (sources, excludes, one or more per-rule interval or
+  calendar schedules with multiple times and weekday/month-day patterns, the
+  rustic key ID), the inactivity-lock timeout, the password mode (`per_rule` /
+  `common`) and
   the common key ID, legacy single-scope migration and defaults;
   `rust/paths.rs` — XDG paths.
 - `rust/vault.rs` — in-memory per-rule **viewing** passwords (each one is a
   rustic key), the lock generation QML polls, and the inactivity timeout.
 - `rust/joblock.rs` — advisory `flock` that serializes backup jobs across
   rules, GUI and CLI.
-- `rust/schedule.rs` — one systemd user **service and timer** per scheduled
-  rule (`kustos-backup-<id>.service` + `.timer`) and the per-rule credential
+- `rust/schedule.rs` — one systemd user **service** per scheduled rule and one
+  **timer per schedule** (`kustos-backup-<id>.service`,
+  `kustos-backup-<id>-<n>.timer`): interval schedules use `OnUnitActiveSec`,
+  calendar schedules get one `OnCalendar` line per time plus optional
+  `Persistent` and `RandomizedDelaySec`; `ConditionACPower` is a rule-level
+  option on the shared service; also the per-rule credential
   (`systemd-creds` or a 0600 fallback) that lets the service — and the GUI's
   backup job — unlock the repository without a prompt; `rust/notify.rs` — `notify-send`;
   `rust/i18n.rs` — translator installation through the bridge.
@@ -75,9 +85,12 @@ cargo test                  # unit tests, no display needed
   (snapshots of the selected rule) and `SnapshotBrowser` (files). `Main.qml`
   owns the rule filtering, selection and the synthetic "Other Backups" group
   for untagged snapshots. `BackupDialog` is the detailed rule editor;
+  `ScheduleEditor` is one schedule card used several times by `BackupDialog`;
   `UnlockDialog` is the password dialog (per-rule unlock/create/change and the
-  common-password variants); `SettingsDialog` has the General, Security and
-  Retention pages; `RestoreDialog`, `AboutDialog` are cards;
+  common-password variants); it is non-modal and `Main.qml` draws a dimming,
+  click-blocking backdrop below it, so the window can still be resized while a
+  key is verified. `SettingsDialog` has the General, Security and Retention
+  pages; `RestoreDialog`, `AboutDialog` are cards;
   `KustosMenu`/`KustosMenuButton` are the Luma-style context menus.
 
 ## QML rules (learned the hard way)
@@ -127,7 +140,10 @@ cargo test                  # unit tests, no display needed
   copied flat into the user-chosen folder (`<folder>/<name>`) and an existing
   target is never overwritten — it gets a `(restored <timestamp>)` sibling.
 - After a successful backup, `forget --keep-hourly/daily/weekly --prune` is
-  applied. Never remove the only snapshot.
+  applied, then the per-rule `max_snapshots` cap (`0` = unlimited, default
+  `100`) forgets the oldest unpinned snapshots of each rule. Pinned snapshots
+  are always kept and do not count toward the cap. Never remove the only
+  snapshot.
 - Passwords are per rule and live in memory only (`rust/vault.rs`). Each rule
   password is a separate `rustic key` of the same repository; `rule.key_id`
   records which key belongs to which rule. There is no startup prompt: a rule

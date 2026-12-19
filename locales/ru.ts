@@ -34,18 +34,19 @@
 <message><source>backup_pattern_placeholder</source><translation>Шаблон, например *.log, node_modules или ~/.cache/**</translation></message>
 <message><source>backup_recommended_hint</source><translation>Добавляет кэши, индекс KDE (baloo) и другие пересоздаваемые данные</translation></message>
 <message><source>backup_title</source><translation>Правило копирования</translation></message>
+<message><source>rule_add</source><translation>Новое правило</translation></message>
+<message><source>rule_add_hint</source><translation>Создать пустое правило</translation></message>
 <message><source>rule_advanced</source><translation>Дополнительно</translation></message>
 <message><source>rule_automatic</source><translation>Автоматически</translation></message>
+<message><source>rule_duplicate</source><translation>Дублировать правило</translation></message>
+<message><source>rule_duplicate_hint</source><translation>Создать ещё одно правило с теми же папками и расписаниями</translation></message>
 <message><source>rule_enabled</source><translation>Включено</translation></message>
 <message><source>rule_exclude_larger</source><translation>Пропускать файлы больше</translation></message>
 <message><source>rule_exclude_larger_hint</source><translation>Суффиксы rustic: K, M, G, T. Пусто — без ограничения.</translation></message>
 <message><source>rule_exclude_larger_placeholder</source><translation>например 2G</translation></message>
-<message><source>rule_minutes_value</source><translation>%1 мин</translation></message>
-<message><source>rule_mode_daily</source><translation>Ежедневно</translation></message>
-<message><source>rule_mode_interval</source><translation>Каждые N минут</translation></message>
-<message><source>rule_mode_weekly</source><translation>По дням недели</translation></message>
 <message><source>rule_name_placeholder</source><translation>Название правила</translation></message>
 <message><source>rule_new_name</source><translation>Новое правило</translation></message>
+<message><source>rule_next_runs</source><translation>Далее: %1</translation></message>
 <message><source>rule_no_excludes</source><translation>Исключений нет</translation></message>
 <message><source>rule_one_filesystem</source><translation>Не переходить на другие файловые системы</translation></message>
 <message><source>rule_one_filesystem_hint</source><translation>Пропускать смонтированные диски внутри источника.</translation></message>
@@ -60,21 +61,15 @@
 <message><source>rule_password_unattended_ready</source><translation>Автоматические копии могут запускаться без окна (systemd-credential готов).</translation></message>
 <message><source>rule_remove_exclude</source><translation>Убрать исключение</translation></message>
 <message><source>rule_remove_source</source><translation>Убрать папку</translation></message>
-<message><source>rule_schedule_hint</source><translation>Устанавливается как служба и таймер systemd. Службе передаётся сохранённый credential — пароль для просмотра или сгенерированный ключ копии, — поэтому окно приложения не нужно.</translation></message>
+<message><source>rule_schedule_ac_hint</source><translation>Относится ко всему правилу: общая служба systemd ждёт питания от сети.</translation></message>
+<message><source>rule_schedule_add</source><translation>Добавить расписание</translation></message>
+<message><source>rule_schedule_hint</source><translation>У правила может быть несколько независимых расписаний: все используют папки и исключения правила, и для каждого создаётся свой таймер systemd. Службе передаётся сохранённый credential, поэтому окно приложения не нужно.</translation></message>
 <message><source>rule_schedule_needs_password</source><translation>Сначала выполните одну копию: службе systemd нужен сохранённый credential.</translation></message>
+<message><source>rule_schedule_only_on_ac</source><translation>Только от сети питания</translation></message>
 <message><source>rule_schedule_title</source><translation>Расписание</translation></message>
-<message><source>rule_time_hint</source><translation>24 часа, ЧЧ:ММ</translation></message>
-<message><source>rule_time_placeholder</source><translation>ЧЧ:ММ</translation></message>
 <message><source>rules_hint</source><translation>Это правило определяет, что копируется, что исключается и когда запускаться. Изменения сохраняются сразу.</translation></message>
-<message><source>rules_scheduled</source><translation>По расписанию: %1</translation></message>
+<message><source>rules_scheduled</source><translation>Таймеров по расписанию: %1</translation></message>
 <message><source>rules_title</source><translation>Что и когда копировать</translation></message>
-<message><source>weekday_short_fri</source><translation>Пт</translation></message>
-<message><source>weekday_short_mon</source><translation>Пн</translation></message>
-<message><source>weekday_short_sat</source><translation>Сб</translation></message>
-<message><source>weekday_short_sun</source><translation>Вс</translation></message>
-<message><source>weekday_short_thu</source><translation>Чт</translation></message>
-<message><source>weekday_short_tue</source><translation>Вт</translation></message>
-<message><source>weekday_short_wed</source><translation>Ср</translation></message>
 </context>
 <context>
 <name>Main</name>
@@ -97,6 +92,7 @@
 <message><source>delete_rule_title</source><translation>Удалить правило</translation></message>
 <message><source>delete_snapshot_message</source><translation>Удалить снимок %1? Файлы, которые есть только в нём, восстановить не получится.</translation></message>
 <message><source>delete_snapshot_title</source><translation>Удалить снимок</translation></message>
+<message><source>rule_copy_name</source><translation>Копия %1</translation></message>
 <message><source>rule_new_name</source><translation>Новое правило</translation></message>
 <message><source>rule_untitled</source><translation>Без названия</translation></message>
 <message><source>rules_empty</source><translation>Нет правил копирования</translation></message>
@@ -150,6 +146,7 @@
 <message><source>action_back_up_now</source><translation>Создать резервную копию</translation></message>
 <message><source>action_stop_backup</source><translation>Остановить копирование</translation></message>
 <message><source>menu_delete_rule</source><translation>Удалить правило…</translation></message>
+<message><source>menu_duplicate_rule</source><translation>Дублировать правило…</translation></message>
 <message><source>menu_edit_rule</source><translation>Настроить правило…</translation></message>
 <message><source>menu_enable_rule</source><translation>Включить правило</translation></message>
 <message><source>menu_pause_rule</source><translation>Приостановить правило</translation></message>
@@ -159,19 +156,71 @@
 <message><source>rule_every_day</source><translation>каждый день</translation></message>
 <message><source>rule_last_backup</source><translation>последний %1</translation></message>
 <message><source>rule_locked</source><translation>Заблокировано</translation></message>
+<message><source>rule_monthly_at</source><translation>По дням месяца %1 в %2</translation></message>
+<message><source>rule_monthly_every_at</source><translation>Каждый %1-й день месяца в %2</translation></message>
 <message><source>rule_no_password</source><translation>Пароль для просмотра не задан</translation></message>
 <message><source>rule_paused</source><translation>на паузе</translation></message>
 <message><source>rule_schedule_off</source><translation>Без расписания</translation></message>
 <message><source>rule_untitled</source><translation>Без названия</translation></message>
+<message><source>rule_weekdays_at</source><translation>По будням в %1</translation></message>
+<message><source>rule_weekends_at</source><translation>По выходным в %1</translation></message>
 <message><source>rule_weekly_at</source><translation>%1 в %2</translation></message>
 <message><source>rules_count</source><translation>Правил: %1</translation></message>
 <message><source>rules_empty_panel_hint</source><translation>Правил пока нет. Добавьте правило: что и когда копировать.</translation></message>
 <message><source>rules_other_hint</source><translation>Снимки без подходящего правила</translation></message>
 <message><source>rules_panel_hint</source><translation>Выберите правило, чтобы увидеть его снимки. Правый клик — действия.</translation></message>
 <message><source>rules_panel_title</source><translation>Правила</translation></message>
+<message><source>schedule_every_days</source><translation>Каждые %1 дн.</translation></message>
 <message><source>schedule_every_hours</source><translation>Каждые %1 ч</translation></message>
 <message><source>schedule_every_minutes</source><translation>Каждые %1 мин</translation></message>
 <message><source>timeline_count</source><translation>Снимков: %1</translation></message>
+<message><source>weekday_short_fri</source><translation>Пт</translation></message>
+<message><source>weekday_short_mon</source><translation>Пн</translation></message>
+<message><source>weekday_short_sat</source><translation>Сб</translation></message>
+<message><source>weekday_short_sun</source><translation>Вс</translation></message>
+<message><source>weekday_short_thu</source><translation>Чт</translation></message>
+<message><source>weekday_short_tue</source><translation>Вт</translation></message>
+<message><source>weekday_short_wed</source><translation>Ср</translation></message>
+</context>
+<context>
+<name>ScheduleEditor</name>
+<message><source>rule_add_monthday</source><translation>Добавить день</translation></message>
+<message><source>rule_add_time</source><translation>Добавить время</translation></message>
+<message><source>rule_daily_at</source><translation>Ежедневно в %1</translation></message>
+<message><source>rule_enabled</source><translation>Включено</translation></message>
+<message><source>rule_every_day</source><translation>каждый день</translation></message>
+<message><source>rule_interval_hint</source><translation>Отсчитывается от предыдущего запуска, а не от времени суток; первый запуск — примерно через пять минут после установки таймера.</translation></message>
+<message><source>rule_minutes_value</source><translation>%1 мин</translation></message>
+<message><source>rule_monthday_hint</source><translation>Месяцы, в которых нет выбранного дня, пропускаются (например, 31-е).</translation></message>
+<message><source>rule_monthday_remove</source><translation>Убрать день</translation></message>
+<message><source>rule_monthday_value</source><translation>%1-е</translation></message>
+<message><source>rule_monthly_at</source><translation>По дням месяца %1 в %2</translation></message>
+<message><source>rule_monthly_every</source><translation>Каждый</translation></message>
+<message><source>rule_monthly_every_at</source><translation>Каждый %1-й день месяца в %2</translation></message>
+<message><source>rule_monthly_every_hint</source><translation>Счёт начинается заново 1-го числа каждого месяца, поэтому последний промежуток может быть короче.</translation></message>
+<message><source>rule_monthly_every_suffix</source><translation>день месяца, начиная с 1-го</translation></message>
+<message><source>rule_off</source><translation>выкл.</translation></message>
+<message><source>rule_repeat_custom</source><translation>Выбранные дни недели</translation></message>
+<message><source>rule_repeat_daily</source><translation>Каждый день</translation></message>
+<message><source>rule_repeat_interval</source><translation>Каждые N минут</translation></message>
+<message><source>rule_repeat_monthly</source><translation>Дни месяца</translation></message>
+<message><source>rule_repeat_weekdays</source><translation>По будням (Пн–Пт)</translation></message>
+<message><source>rule_repeat_weekends</source><translation>По выходным</translation></message>
+<message><source>rule_schedule_catch_up</source><translation>Догонять пропущенную копию после выключения компьютера</translation></message>
+<message><source>rule_schedule_delay</source><translation>Случайная задержка до</translation></message>
+<message><source>rule_schedule_number</source><translation>Расписание %1</translation></message>
+<message><source>rule_schedule_remove</source><translation>Удалить расписание</translation></message>
+<message><source>rule_time_remove</source><translation>Убрать время</translation></message>
+<message><source>rule_times_title</source><translation>Время запуска</translation></message>
+<message><source>rule_unit_days</source><translation>дн.</translation></message>
+<message><source>rule_unit_hours</source><translation>ч</translation></message>
+<message><source>rule_unit_minutes</source><translation>мин</translation></message>
+<message><source>rule_weekdays_at</source><translation>По будням в %1</translation></message>
+<message><source>rule_weekends_at</source><translation>По выходным в %1</translation></message>
+<message><source>rule_weekly_at</source><translation>%1 в %2</translation></message>
+<message><source>schedule_every_days</source><translation>Каждые %1 дн.</translation></message>
+<message><source>schedule_every_hours</source><translation>Каждые %1 ч</translation></message>
+<message><source>schedule_every_minutes</source><translation>Каждые %1 мин</translation></message>
 <message><source>weekday_short_fri</source><translation>Пт</translation></message>
 <message><source>weekday_short_mon</source><translation>Пн</translation></message>
 <message><source>weekday_short_sat</source><translation>Сб</translation></message>
@@ -216,6 +265,8 @@
 <message><source>settings_lock_hint</source><translation>Пароли хранятся только в памяти. Через указанное время без действий в окне они забываются; «Никогда» оставляет их до выхода или ручной блокировки.</translation></message>
 <message><source>settings_lock_timeout</source><translation>Блокировать после неактивности</translation></message>
 <message><source>settings_maintenance</source><translation>Обслуживание</translation></message>
+<message><source>settings_max_snapshots</source><translation>Максимум снимков на правило (0 — без ограничения)</translation></message>
+<message><source>settings_max_snapshots_hint</source><translation>Снимки сверх этого количества удаляются, даже если почасовое, ежедневное или еженедельное хранение оставило бы их. Закреплённые снимки сохраняются всегда и в максимум не считаются.</translation></message>
 <message><source>settings_nothing_to_prune</source><translation>Нечего удалять</translation></message>
 <message><source>settings_notifications</source><translation>Уведомлять о завершении</translation></message>
 <message><source>settings_open_config</source><translation>Открыть файл настроек</translation></message>

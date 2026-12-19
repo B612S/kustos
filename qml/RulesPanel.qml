@@ -39,6 +39,7 @@ Rectangle {
     signal editRequested(string id)
     signal toggleRequested(string id, bool enabled)
     signal deleteRequested(string id, string name)
+    signal duplicateRequested(string id)
     signal addRequested()
 
     function dayName(day) {
@@ -60,19 +61,51 @@ Rectangle {
         return names.join(", ");
     }
 
+    function timeList(times) {
+        return times.join(", ");
+    }
+
+    function monthdayList(days) {
+        return days.join(", ");
+    }
+
+    function scheduleEntryText(schedule) {
+        if (schedule.mode === "interval") {
+            if (schedule.minutes % 1440 === 0)
+                return qsTr("schedule_every_days").arg(schedule.minutes / 1440);
+            if (schedule.minutes % 60 === 0)
+                return qsTr("schedule_every_hours").arg(schedule.minutes / 60);
+            return qsTr("schedule_every_minutes").arg(schedule.minutes);
+        }
+        const times = timeList(schedule.times);
+        if (schedule.days === "weekdays")
+            return qsTr("rule_weekdays_at").arg(times);
+        if (schedule.days === "weekends")
+            return qsTr("rule_weekends_at").arg(times);
+        if (schedule.days === "custom") {
+            if (schedule.weekdays.length === 7)
+                return qsTr("rule_daily_at").arg(times);
+            return qsTr("rule_weekly_at").arg(weekdayList(schedule.weekdays)).arg(times);
+        }
+        if (schedule.days === "monthly") {
+            if (schedule.monthdayStep > 1)
+                return qsTr("rule_monthly_every_at").arg(schedule.monthdayStep).arg(times);
+            return qsTr("rule_monthly_at").arg(monthdayList(schedule.monthdays)).arg(times);
+        }
+        return qsTr("rule_daily_at").arg(times);
+    }
+
     function scheduleText(rule) {
         if (rule.synthetic)
             return qsTr("rules_other_hint");
-        const schedule = rule.schedule;
-        if (!schedule || !schedule.enabled)
+        if (!rule.schedules)
             return qsTr("rule_schedule_off");
-        if (schedule.mode === "daily")
-            return qsTr("rule_daily_at").arg(schedule.time);
-        if (schedule.mode === "weekly")
-            return qsTr("rule_weekly_at").arg(weekdayList(schedule.weekdays)).arg(schedule.time);
-        if (schedule.minutes % 60 === 0)
-            return qsTr("schedule_every_hours").arg(schedule.minutes / 60);
-        return qsTr("schedule_every_minutes").arg(schedule.minutes);
+        const parts = [];
+        for (let i = 0; i < rule.schedules.length; ++i) {
+            if (rule.schedules[i].enabled)
+                parts.push(scheduleEntryText(rule.schedules[i]));
+        }
+        return parts.length === 0 ? qsTr("rule_schedule_off") : parts.join("; ");
     }
 
     function ruleName(rule) {
@@ -359,6 +392,16 @@ Rectangle {
                     const id = panel.contextRule.id;
                     ruleMenu.close();
                     panel.editRequested(id);
+                }
+            }
+            KustosMenuButton {
+                text: qsTr("menu_duplicate_rule")
+                visible: panel.contextRule !== null && !panel.contextRule.synthetic
+                isEnabled: visible && !panel.busy
+                onClicked: {
+                    const id = panel.contextRule.id;
+                    ruleMenu.close();
+                    panel.duplicateRequested(id);
                 }
             }
             Rectangle {

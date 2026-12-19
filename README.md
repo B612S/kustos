@@ -29,11 +29,18 @@ c8af56e5  2026-11-18T19:46:17  74550 files  27.4 GB total  25.0 GB added (24.1 G
   and **Save Copies…** to copy an item straight into a folder picked in the
   file manager.
 - **Backup rules** — every rule has its own folders/files, exclusion
-  paths/globs and schedule. Several rules can coexist: one for documents, one
-  for photos, one for a project tree. All enabled rules run on **Back Up Now**.
-- **Schedules with a clock** — a rule can repeat every N minutes, run daily at
-  a chosen time, or run on selected weekdays. Each scheduled rule gets its own
-  systemd user service and timer, so the window does not have to be open.
+  paths/globs and schedules. Several rules can coexist: one for documents, one
+  for photos, one for a project tree. **Duplicate Rule** in the editor or the
+  rule context menu copies a rule so a second one can use a different
+  schedule. All enabled rules run on **Back Up Now**.
+- **Several schedules per rule** — a rule can have independent schedules, each
+  with its own repeat pattern: every N minutes/hours/days, chosen clock times
+  (several per day), weekdays/weekends/selected weekdays, or days of the month
+  (including every 2nd, 3rd, … day). They share the rule's folders, exclusions
+  and password. Optional random delay, catch-up after downtime and an
+  *AC power only* condition make the timer practical on a laptop. The editor
+  previews the next runs. Each rule gets its own systemd user service and one
+  timer per schedule, so the window does not have to be open.
 - **Optional viewing passwords** — each rule can have its own password (a
   real `rustic` key of the repository), or one common password can protect all
   of them. Choose the mode in **Settings → Security → Backup passwords**. The
@@ -54,6 +61,10 @@ c8af56e5  2026-11-18T19:46:17  74550 files  27.4 GB total  25.0 GB added (24.1 G
 - **Pinned snapshots** — pin a snapshot from its context menu; pruning keeps
   it regardless of the retention limits, and **Prune Now** previews exactly
   which snapshots will be deleted.
+- **Snapshot count limit** — **Settings → Retention** caps the number of
+  snapshots kept per rule (100 by default, `0` for no limit). Snapshots beyond
+  the cap are deleted even when the hourly/daily/weekly policy would keep
+  them; pinned snapshots are always kept and do not count toward the maximum.
 - **Search inside a snapshot** — **Ctrl+F** filters the whole snapshot by name
   or path and jumps to the containing folder.
 - **Guarded repository** — Kustos remembers the repository's identity and
@@ -121,7 +132,7 @@ Defaults:
 | Rules | one rule, *Home*, with the folders below; no schedule |
 | Included | `~/.config`, `~/.local`, `~/Music`, `~/Pictures`, `~/Videos`, `~/.bashrc`, `~/.bash_profile` |
 | Excluded | `~/.local/share/Steam`, `~/.local/share/twintaillauncher`, `~/.local/share/Trash` |
-| Retention | hourly 24 h, daily 30 days, weekly 12 weeks (repository-wide) |
+| Retention | hourly 24 h, daily 30 days, weekly 12 weeks; at most 100 snapshots per rule |
 | Passwords | one optional viewing password per rule; backups use a saved credential |
 | Lock after | 15 minutes without activity (*Never* is available) |
 | Language | system locale, English fallback |
@@ -224,7 +235,9 @@ knows where a snapshot came from:
 - unchanged files are deduplicated by content, not by hard links, so the
   replaced-in-place case is handled correctly and old versions survive;
 - `rustic forget --keep-hourly … --keep-daily … --keep-weekly … --prune` thins
-  the timeline after each successful backup, keeping the newest snapshot;
+  the timeline after each successful backup, keeping the newest snapshot; the
+  per-rule maximum snapshot count then deletes the oldest remaining unpinned
+  snapshots;
 - the repository can also be opened by `restic` 0.18+ or `rustic` itself, which
   is a useful escape hatch.
 
@@ -244,14 +257,18 @@ Snapshots of a deleted rule, and snapshots from older versions without a rule
 tag, are grouped under **Other Backups** instead of disappearing from the
 window.
 
-A schedule becomes one systemd user service and timer per rule:
-`~/.config/systemd/user/kustos-backup-<rule>.service` and
-`kustos-backup-<rule>.timer`, running
-`kustos --backup --rule <rule> --quiet`. The service loads the rule
-or generated backup key from the encrypted credential in
+A rule becomes one shared systemd user service and one timer per enabled
+schedule: `~/.config/systemd/user/kustos-backup-<rule>.service`,
+`kustos-backup-<rule>-0.timer`, `kustos-backup-<rule>-1.timer`, … Each timer
+runs `kustos --backup --rule <rule> --quiet` through that service. The service
+loads the rule or generated backup key from the encrypted credential in
 `~/.config/kustos/credentials/<rule>.cred`; the CLI reads it from
-`$CREDENTIALS_DIRECTORY/kustos-password`. Interval rules use
-`OnUnitActiveSec`, daily/weekly rules use `OnCalendar`.
+`$CREDENTIALS_DIRECTORY/kustos-password`. Interval schedules use
+`OnUnitActiveSec`. Calendar schedules get one `OnCalendar=` line per clock
+time (for example `Wed,Sat 02:00:00` and `Wed,Sat 18:00:00`, or
+`*-*-1/3 03:00:00` for every third day of the month), plus `Persistent=true`
+when catch-up is enabled and `RandomizedDelaySec=` when a delay is set.
+`ConditionACPower=true` is a rule-level option on the shared service.
 
 ## Repository layout and retention
 
@@ -266,7 +283,7 @@ See [docs/BACKUP-FORMAT.md](docs/BACKUP-FORMAT.md).
 | `~/.cache/kustos/kustos.log` | application log |
 | `/tmp/kustos-open-<uid>/` | temporary files extracted for *Open*; removed on reboot |
 | `~/.config/systemd/user/kustos-backup-<rule>.service` | one service per scheduled rule |
-| `~/.config/systemd/user/kustos-backup-<rule>.timer` | one timer per scheduled rule |
+| `~/.config/systemd/user/kustos-backup-<rule>-<n>.timer` | one timer per schedule entry |
 
 ## License
 

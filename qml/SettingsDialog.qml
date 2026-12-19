@@ -687,6 +687,35 @@ Dialog {
                                 onValueModified: Config.setKeepWeekly(value)
                             }
                         }
+
+                        Label {
+                            text: qsTr("settings_max_snapshots")
+                            font.pixelSize: 14
+                            Layout.fillWidth: true
+                            Layout.alignment: Qt.AlignLeft | Qt.AlignVCenter
+                            color: Kirigami.Theme.textColor
+                        }
+                        Item {
+                            Layout.preferredWidth: settingsDialog.controlWidth
+                            Layout.preferredHeight: 40
+                            SpinBox {
+                                anchors.right: parent.right
+                                anchors.verticalCenter: parent.verticalCenter
+                                from: 0
+                                to: 100000
+                                value: Config.maxSnapshots
+                                onValueModified: Config.setMaxSnapshots(value)
+                            }
+                        }
+                    }
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("settings_max_snapshots_hint")
+                        font.pixelSize: 12
+                        wrapMode: Text.WordWrap
+                        opacity: 0.7
+                        color: Kirigami.Theme.textColor
                     }
 
                     Button {

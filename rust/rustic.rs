@@ -8,6 +8,7 @@
 //! `--json-progress`) are parsed instead of scraping the human output.
 
 use serde::Deserialize;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
@@ -136,6 +137,62 @@ fn parse_forget_preview(json: &str) -> Result<Vec<Snapshot>, String> {
     }
     snapshots.sort_by(|a, b| b.time.cmp(&a.time));
     Ok(snapshots)
+}
+
+/// Identifies the retention group a snapshot belongs to for the count limit.
+/// Snapshots made by a rule share the rule ID; old snapshots without a rule
+/// tag fall back to their source paths. Pinned snapshots still belong to the
+/// group but are never counted or deleted by the limit.
+fn snapshot_group_key(snapshot: &Snapshot) -> String {
+    match snapshot.rule_id() {
+        Some(rule_id) => format!("rule:{rule_id}"),
+        None => format!("paths:{}", snapshot.paths.join("\u{1f}")),
+    }
+}
+
+/// Orders snapshots from newest to oldest. RFC 3339 parsing keeps snapshots
+/// with different timezone offsets or fractional seconds ordered correctly.
+fn compare_newest_first(a: &Snapshot, b: &Snapshot) -> std::cmp::Ordering {
+    let a_time = chrono::DateTime::parse_from_rfc3339(&a.time).ok();
+    let b_time = chrono::DateTime::parse_from_rfc3339(&b.time).ok();
+    match (a_time, b_time) {
+        (Some(a_time), Some(b_time)) => b_time.cmp(&a_time),
+        _ => b.time.cmp(&a.time),
+    }
+    .then_with(|| b.id.cmp(&a.id))
+}
+
+/// Returns the snapshots that exceed `max` unpinned snapshots in their rule
+/// group. Pinned snapshots are always kept and do not count toward the limit.
+/// `max == 0` disables the cap.
+fn excess_snapshots(snapshots: &[Snapshot], max: u32) -> Vec<Snapshot> {
+    if max == 0 {
+        return Vec::new();
+    }
+    let mut groups: HashMap<String, Vec<&Snapshot>> = HashMap::new();
+    for snapshot in snapshots {
+        groups
+            .entry(snapshot_group_key(snapshot))
+            .or_default()
+            .push(snapshot);
+    }
+    let mut excess = Vec::new();
+    for mut group in groups.into_values() {
+        group.sort_by(|a, b| compare_newest_first(a, b));
+        let mut kept = 0u32;
+        for snapshot in group {
+            if snapshot.pinned() {
+                continue;
+            }
+            if kept < max {
+                kept += 1;
+            } else {
+                excess.push(snapshot.clone());
+            }
+        }
+    }
+    excess.sort_by(compare_newest_first);
+    excess
 }
 
 #[derive(Deserialize, Default)]
@@ -553,12 +610,37 @@ impl Repo {
         ]
     }
 
-    pub fn forget_policy(&self, hourly: u32, daily: u32, weekly: u32) -> Result<(), String> {
+    /// Deletes the snapshots that exceed the configured count limit. The
+    /// hourly/daily/weekly policy runs first, then this hard cap trims the
+    /// survivors so a rule can never keep more than `max` unpinned snapshots.
+    fn enforce_max_snapshots(&self, max: u32) -> Result<(), String> {
+        if max == 0 {
+            return Ok(());
+        }
+        let snapshots = self.snapshots()?;
+        let excess = excess_snapshots(&snapshots, max);
+        if excess.is_empty() {
+            return Ok(());
+        }
+        let mut arguments: Vec<String> = vec!["forget".to_string(), "--prune".to_string()];
+        arguments.extend(excess.iter().map(|snapshot| snapshot.id.clone()));
+        let refs: Vec<&str> = arguments.iter().map(String::as_str).collect();
+        self.run(&refs)?;
+        Ok(())
+    }
+
+    pub fn forget_policy(
+        &self,
+        hourly: u32,
+        daily: u32,
+        weekly: u32,
+        max: u32,
+    ) -> Result<(), String> {
         let mut arguments = self.forget_arguments(hourly, daily, weekly);
         arguments.push("--prune".to_string());
         let refs: Vec<&str> = arguments.iter().map(String::as_str).collect();
         self.run(&refs)?;
-        Ok(())
+        self.enforce_max_snapshots(max)
     }
 
     /// Snapshots the retention policy would delete. Uses `--dry-run`, so the
@@ -568,13 +650,30 @@ impl Repo {
         hourly: u32,
         daily: u32,
         weekly: u32,
+        max: u32,
     ) -> Result<Vec<Snapshot>, String> {
         let mut arguments = self.forget_arguments(hourly, daily, weekly);
         arguments.push("--dry-run".to_string());
         arguments.push("--json".to_string());
         let refs: Vec<&str> = arguments.iter().map(String::as_str).collect();
         let json = self.run(&refs)?;
-        parse_forget_preview(&json)
+        let mut snapshots = parse_forget_preview(&json)?;
+        if max > 0 {
+            // The cap applies to the snapshots the time policy leaves behind,
+            // exactly like the real two-step prune.
+            let planned: HashSet<String> = snapshots
+                .iter()
+                .map(|snapshot| snapshot.id.clone())
+                .collect();
+            let survivors: Vec<Snapshot> = self
+                .snapshots()?
+                .into_iter()
+                .filter(|snapshot| !planned.contains(&snapshot.id))
+                .collect();
+            snapshots.extend(excess_snapshots(&survivors, max));
+            snapshots.sort_by(compare_newest_first);
+        }
+        Ok(snapshots)
     }
 
     /// Adds or removes the pin tag. Pinned snapshots are kept by
@@ -857,6 +956,65 @@ Some [INFO] line
         let plan = parse_forget_preview(json).unwrap();
         assert_eq!(plan.len(), 1);
         assert_eq!(plan[0].id, "aaa");
+    }
+
+    #[test]
+    fn count_limit_keeps_the_newest_snapshots_of_each_rule() {
+        let snapshot = |id: &str, time: &str, rule: &str, pinned: bool| Snapshot {
+            id: id.to_string(),
+            time: time.to_string(),
+            paths: vec!["/home/u".to_string()],
+            tags: if pinned {
+                vec![
+                    TAG.to_string(),
+                    format!("{RULE_TAG_PREFIX}{rule}"),
+                    PIN_TAG.to_string(),
+                ]
+            } else {
+                vec![TAG.to_string(), format!("{RULE_TAG_PREFIX}{rule}")]
+            },
+            ..Default::default()
+        };
+        let snapshots = vec![
+            snapshot("a", "2026-01-01T00:00:00Z", "r1", false),
+            snapshot("b", "2026-01-02T00:00:00Z", "r1", false),
+            snapshot("c", "2026-01-03T00:00:00Z", "r1", true),
+            snapshot("d", "2026-01-04T00:00:00Z", "r1", false),
+            snapshot("e", "2026-01-05T00:00:00Z", "r2", false),
+        ];
+
+        let excess = excess_snapshots(&snapshots, 2);
+        let ids: Vec<&str> = excess.iter().map(|snapshot| snapshot.id.as_str()).collect();
+        assert_eq!(ids, vec!["a"]);
+        // Pinned "c" does not count toward the limit of two unpinned
+        // snapshots, and a second rule has its own budget.
+        assert!(excess_snapshots(&snapshots, 0).is_empty());
+        assert!(excess_snapshots(&snapshots, 10).is_empty());
+
+        // The newest snapshot is never the only deletion victim when the
+        // limit is at least one.
+        let single = excess_snapshots(&snapshots[..2], 1);
+        assert_eq!(single.len(), 1);
+        assert_eq!(single[0].id, "a");
+    }
+
+    #[test]
+    fn count_limit_groups_legacy_snapshots_by_paths() {
+        let snapshot = |id: &str, time: &str, path: &str| Snapshot {
+            id: id.to_string(),
+            time: time.to_string(),
+            paths: vec![path.to_string()],
+            tags: vec![TAG.to_string()],
+            ..Default::default()
+        };
+        let snapshots = vec![
+            snapshot("a", "2026-01-01T00:00:00Z", "/home/u/one"),
+            snapshot("b", "2026-01-02T00:00:00Z", "/home/u/one"),
+            snapshot("c", "2026-01-03T00:00:00Z", "/home/u/two"),
+        ];
+        let excess = excess_snapshots(&snapshots, 1);
+        let ids: Vec<&str> = excess.iter().map(|snapshot| snapshot.id.as_str()).collect();
+        assert_eq!(ids, vec!["a"]);
     }
 
     #[test]

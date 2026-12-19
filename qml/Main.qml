@@ -12,8 +12,8 @@ Kirigami.ApplicationWindow {
     id: root
 
     visible: true
-    width: 960
-    height: 640
+    width: Config.windowWidth > 0 ? Math.max(640, Config.windowWidth) : 960
+    height: Config.windowHeight > 0 ? Math.max(480, Config.windowHeight) : 640
     minimumWidth: 640
     minimumHeight: 480
     title: qsTr("app_title")
@@ -157,15 +157,10 @@ Kirigami.ApplicationWindow {
     }
 
     function lastBackupStale(rule, snapshot) {
-        if (snapshot === null || !rule.schedule || !rule.schedule.enabled)
+        if (snapshot === null || !rule.enabled || !rule.scheduleEnabled)
             return false;
-        let limit = 2 * 86400;
-        if (rule.schedule.mode === "interval")
-            limit = Math.max(rule.schedule.minutes * 60 * 2, 2 * 3600);
-        else if (rule.schedule.mode === "daily")
-            limit = 36 * 3600;
-        else if (rule.schedule.mode === "weekly")
-            limit = 8 * 86400;
+        // The backend knows the largest gap between runs for every pattern.
+        const limit = Number(rule.staleAfterSeconds) || 2 * 86400;
         const time = Number(snapshot.epoch);
         return time > 0 && Date.now() / 1000 - time > limit;
     }
@@ -501,6 +496,20 @@ Kirigami.ApplicationWindow {
         backupDialog.openRule(id);
     }
 
+    // Creates an independent rule with the same sources, exclusions and
+    // schedules, then opens it so the user can change its name and timing.
+    function duplicateRule(id) {
+        const rule = root.ruleById(id);
+        if (rule === null)
+            return;
+        const name = qsTr("rule_copy_name").arg(root.ruleDisplayName(rule));
+        const copyId = Config.duplicateRule(id, name);
+        if (copyId === "")
+            return;
+        root.selectedRuleId = copyId;
+        root.requestEditRule(copyId);
+    }
+
     // Opening the rule editor counts as opening the backup: a locked rule
     // asks for its viewing password first, then the editor opens after the
     // password dialog succeeds. A rule without a password can be edited
@@ -763,6 +772,7 @@ Kirigami.ApplicationWindow {
                     onEditRequested: (id) => root.requestEditRule(id)
                     onToggleRequested: (id, enabled) => Config.setRuleEnabled(id, enabled)
                     onDeleteRequested: (id, name) => deleteRuleDialog.openFor(id, name)
+                    onDuplicateRequested: (id) => root.duplicateRule(id)
                     onAddRequested: root.addRule()
                 }
 
@@ -893,6 +903,9 @@ Kirigami.ApplicationWindow {
 
     BackupDialog {
         id: backupDialog
+        enabled: !passwordDialog.opened
+        onAddRuleRequested: root.addRule()
+        onDuplicateRequested: (ruleId, name) => root.duplicateRule(ruleId)
         onPasswordRequested: (ruleId, mode) => {
             const rule = root.ruleById(ruleId);
             if (rule === null)
@@ -923,9 +936,10 @@ Kirigami.ApplicationWindow {
                 root.pendingAction = "";
         }
     }
-    RestoreDialog { id: restoreDialog }
+    RestoreDialog { id: restoreDialog; enabled: !passwordDialog.opened }
     SettingsDialog {
         id: settingsDialog
+        enabled: !passwordDialog.opened
         onCommonPasswordRequested: root.openCommonPassword()
         onRulesRequested: {
             settingsDialog.close();
@@ -933,18 +947,34 @@ Kirigami.ApplicationWindow {
         }
     }
 
-    // Rule edits are saved by Config itself; reinstall the matching systemd
-    // timers right away so the schedule follows the rules.
+    // Rule edits are saved by Config itself. Coalesce the expensive QML
+    // rebuilds: clicking through weekdays fires one signal per checkbox.
+    function applyConfigChange() {
+        Store.reloadConfig();
+        root.rebuildRuleRows();
+        root.applyRuleFilter();
+        root.hasRepo = Store.status().hasRepo;
+        Scheduler.apply();
+    }
+
+    Timer {
+        id: rulesChangedTimer
+        interval: 150
+        repeat: false
+        onTriggered: root.applyConfigChange()
+    }
+
     Connections {
         target: Config
         // qmetaobject signals keep their snake_case name in QML: the handler
         // is onRules_changed, not onRulesChanged.
         function onRules_changed() {
+            rulesChangedTimer.restart();
+        }
+        function onRetention_changed() {
+            // Store.prunePreview()/pruneNow() read the retention values from
+            // Store's config copy; refresh it as soon as a SpinBox changes.
             Store.reloadConfig();
-            root.rebuildRuleRows();
-            root.applyRuleFilter();
-            root.hasRepo = Store.status().hasRepo;
-            Scheduler.apply();
         }
         function onRepo_changed() {
             Store.reloadConfig();
@@ -959,7 +989,7 @@ Kirigami.ApplicationWindow {
             root.refreshSnapshots();
         }
     }
-    AboutDialog { id: aboutDialog }
+    AboutDialog { id: aboutDialog; enabled: !passwordDialog.opened }
 
     // Always polling: jobs can be started from the browser and the restore
     // dialog too, not only from the main window.
@@ -1148,6 +1178,7 @@ Kirigami.ApplicationWindow {
         }
         root.backupStatus = Backup.poll();
         root.restoreStatus = Restore.poll();
+        Scheduler.apply();
         if (root.captureRequested()) {
             root.openDialogForCapture(root.captureDialogName());
             if (root.captureAction === "backup")
@@ -1157,6 +1188,23 @@ Kirigami.ApplicationWindow {
             else if (root.captureAction === "check")
                 Maintenance.start(false);
 
+        }
+    }
+
+    // The password dialog is non-modal so the window can be resized while a
+    // key is being verified. This backdrop keeps the rest of the window
+    // visually and interactively out of the way.
+    Rectangle {
+        parent: root.contentItem
+        anchors.fill: parent
+        z: 1500
+        visible: passwordDialog.visible
+        color: "#80000000"
+
+        MouseArea {
+            anchors.fill: parent
+            acceptedButtons: Qt.AllButtons
+            onWheel: (wheel) => wheel.accepted = true
         }
     }
 }

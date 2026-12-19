@@ -14,6 +14,8 @@
 namespace {
 QTranslator *g_translator = nullptr;
 std::atomic<qint64> g_last_activity{0};
+int g_window_width = 0;
+int g_window_height = 0;
 
 // The vault is locked after a period without any user activity. Watching the
 // application-wide event stream keeps the timeout independent of which QML
@@ -86,6 +88,40 @@ extern "C" void kustos_quit()
 }
 
 #include <QQmlApplicationEngine>
+#include <QQuickWindow>
+#include <QTimer>
+
+// Captures the main window's size right before the event loop ends, so the
+// Rust side can persist it even when the application quits through the menu or
+// Ctrl+Q instead of closing the window itself.
+extern "C" void kustos_install_window_size_tracker()
+{
+    static bool installed = false;
+    if (installed || !QCoreApplication::instance())
+        return;
+    installed = true;
+    QObject::connect(QCoreApplication::instance(), &QCoreApplication::aboutToQuit, []() {
+        for (QWindow *window : QGuiApplication::topLevelWindows()) {
+            if (window->transientParent())
+                continue;
+            if (auto *quick = qobject_cast<QQuickWindow *>(window)) {
+                g_window_width = quick->width();
+                g_window_height = quick->height();
+                break;
+            }
+        }
+    });
+}
+
+extern "C" int kustos_window_width()
+{
+    return g_window_width;
+}
+
+extern "C" int kustos_window_height()
+{
+    return g_window_height;
+}
 
 extern "C" int kustos_engine_root_count(void *engine)
 {
@@ -93,10 +129,6 @@ extern "C" int kustos_engine_root_count(void *engine)
         return -1;
     return static_cast<QQmlApplicationEngine *>(engine)->rootObjects().size();
 }
-
-#include <QGuiApplication>
-#include <QQuickWindow>
-#include <QTimer>
 
 extern "C" void kustos_capture_screen(const char *path, int delay_ms)
 {

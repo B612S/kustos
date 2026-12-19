@@ -8,6 +8,24 @@ All notable changes to Kustos are documented here. The format is based on
 
 ### Added
 
+- **Several schedules per backup rule.** Each rule can now have any number of
+  independent schedules. All of them use the rule's sources, exclusions and
+  credential, but each has its own repeat pattern and its own systemd timer;
+  the rule editor shows them as cards with **Add Schedule** and a per-card
+  enable switch. Existing single schedules are migrated automatically.
+- **Easy multiple rules.** The rule editor now has **New Rule** and
+  **Duplicate Rule** buttons, and the rule context menu can duplicate a rule
+  too. A duplicate keeps the same folders, exclusions, options and schedules
+  but gets a new rule ID; it opens immediately so its schedule can be changed.
+- **Flexible backup schedule editor.** A rule can now have several clock times
+  per day (for example Wednesday and Saturday at 02:00 and 18:00), use
+  weekday/weekend presets or any custom weekday set, and run on chosen days of
+  the month or every N-th day of the month. Interval schedules can be expressed
+  in minutes, hours or days. Optional randomization spreads starts across
+  machines, *catch up after the computer was off* controls systemd
+  `Persistent=`, and *only on AC power* adds `ConditionACPower=`. The editor
+  shows a natural-language summary and the next three runs. Existing daily and
+  weekly schedules are migrated automatically.
 - **Per-backup viewing passwords.** Every rule can have its own password — a
   real `rustic` key of the repository. The application no longer asks for a
   repository key at startup. A backup uses the saved credential and never asks
@@ -45,6 +63,12 @@ All notable changes to Kustos are documented here. The format is based on
   longer share a retention history. **Prune Now** first runs a dry run and shows
   the exact snapshots it would delete; the same preview is available as
   `kustos --prune --dry-run`.
+- **Snapshot count limit.** **Settings → Retention** can cap the number of
+  snapshots kept per rule (100 by default, `0` removes the cap). Snapshots
+  beyond the cap are deleted even when the hourly/daily/weekly policy would
+  keep them. Pinned snapshots are always kept and do not count toward the
+  maximum. The prune preview and `--prune --dry-run` include the extra
+  deletions, and `--print-config` reports the limit.
 - **Retry for scheduled backups.** Generated user services use `Type=exec` and
   restart a failed backup after 15 minutes, so a backup that ran while an
   external drive was offline is retried.
@@ -107,6 +131,23 @@ All notable changes to Kustos are documented here. The format is based on
 
 ### Fixed
 
+- **Window size is remembered between runs.** Closing the window, quitting
+  from the menu or `Ctrl+Q` stores the current width and height in
+  `kustos.json` (`window_width` / `window_height`); the next start restores
+  them, still respecting the 640x480 minimum.
+- **Retention settings now display their saved values.** The hourly, daily and
+  weekly fields were exported to QML in snake_case, so the settings dialog
+  bound them to `undefined` and always showed `1`, `0`, `0`. They are now
+  `Config.keepHourly`, `Config.keepDaily` and `Config.keepWeekly`, matching
+  the new `Config.maxSnapshots` count limit. Changing any of them now also
+  refreshes `Store`'s config copy, so **Prune Now** uses the new values
+  without restarting the window.
+- **UI responsiveness.** Systemd unit/timer updates are now debounced and run
+  off the GUI thread, rule-list rebuilds are coalesced, schedule cards update
+  only themselves after an edit, settings writes no longer fsync on every
+  click, and the initial timer sync starts after the first paint. The password
+  dialog is non-modal with its own dimming backdrop, so the window stays
+  resizable while a key is being verified.
 - Duplicate viewing passwords are accepted. The *"this password is already used
   by another backup"* error is gone; a password is verified only by opening the
   repository. A valid repository password may therefore open any rule in the

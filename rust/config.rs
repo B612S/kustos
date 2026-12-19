@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 B612S <sem.alimov@inbox.ru>
 
+use chrono::TimeZone;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Write;
@@ -16,10 +17,31 @@ pub const PASSWORD_MODE_PER_RULE: &str = "per_rule";
 pub const PASSWORD_MODE_COMMON: &str = "common";
 
 pub const SCHEDULE_INTERVAL: &str = "interval";
+/// A date-and-time schedule, mapped to one or more systemd `OnCalendar=`
+/// lines. `times` holds the clock times, `days` selects which dates match.
+pub const SCHEDULE_CALENDAR: &str = "calendar";
+
+/// Legacy mode names. Old configurations used `daily` and `weekly` as the
+/// whole schedule mode; they are read once and rewritten as `calendar` with a
+/// `days` selector.
 pub const SCHEDULE_DAILY: &str = "daily";
 pub const SCHEDULE_WEEKLY: &str = "weekly";
 
+/// Every day.
+pub const DAYS_EVERY: &str = "every";
+/// Monday to Friday.
+pub const DAYS_WEEKDAYS: &str = "weekdays";
+/// Saturday and Sunday.
+pub const DAYS_WEEKENDS: &str = "weekends";
+/// The weekdays listed in `weekdays`.
+pub const DAYS_CUSTOM: &str = "custom";
+/// The month days listed in `monthdays`, or every `monthday_step` days
+/// starting on the 1st.
+pub const DAYS_MONTHLY: &str = "monthly";
+
 fn default_schedule_mode() -> String {
+    // A partial, hand-written schedule object without a mode keeps the old
+    // interval semantics; complete new configurations always store a mode.
     SCHEDULE_INTERVAL.to_string()
 }
 
@@ -27,12 +49,28 @@ fn default_schedule_minutes() -> u32 {
     60
 }
 
+fn default_schedule_times() -> Vec<String> {
+    vec![default_schedule_time()]
+}
+
 fn default_schedule_time() -> String {
     "03:00".to_string()
 }
 
+fn default_schedule_days() -> String {
+    DAYS_EVERY.to_string()
+}
+
 fn default_weekdays() -> Vec<u32> {
-    vec![1, 2, 3, 4, 5, 6, 7]
+    vec![1, 2, 3, 4, 5]
+}
+
+fn default_monthdays() -> Vec<u32> {
+    vec![1]
+}
+
+fn default_monthday_step() -> u32 {
+    1
 }
 
 fn default_enabled() -> bool {
@@ -53,73 +91,345 @@ fn default_lock_timeout_minutes() -> u32 {
     15
 }
 
-/// When a rule runs automatically. `interval` repeats every `minutes`,
-/// `daily` runs at `time`, `weekly` runs at `time` on the listed ISO weekdays
-/// (1 = Monday … 7 = Sunday).
+/// Maximum number of unpinned snapshots kept per rule. `0` means no limit.
+fn default_max_snapshots() -> u32 {
+    100
+}
+
+/// When a rule runs automatically.
+///
+/// `interval` repeats every `minutes` after the previous run. All other
+/// schedules use `calendar` and are turned into systemd `OnCalendar=` lines:
+/// `times` may contain several clock times, and `days` selects the dates.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RuleSchedule {
     #[serde(default)]
     pub enabled: bool,
     #[serde(default = "default_schedule_mode")]
     pub mode: String,
+    /// Interval only. Kept in minutes so old configurations keep working.
     #[serde(default = "default_schedule_minutes")]
     pub minutes: u32,
-    #[serde(default = "default_schedule_time")]
-    pub time: String,
+    /// Calendar only. Sorted, unique `HH:MM` values; at least one. An empty
+    /// value at load time means "default or legacy `time`", so it is not
+    /// filled by serde.
+    #[serde(default)]
+    pub times: Vec<String>,
+    /// One of the `DAYS_*` selectors.
+    #[serde(default = "default_schedule_days")]
+    pub days: String,
+    /// ISO weekdays for `DAYS_CUSTOM` (1 = Monday … 7 = Sunday).
     #[serde(default = "default_weekdays")]
     pub weekdays: Vec<u32>,
+    /// Days of the month for `DAYS_MONTHLY` (1 … 31).
+    #[serde(default = "default_monthdays")]
+    pub monthdays: Vec<u32>,
+    /// `DAYS_MONTHLY` repetition: `3` means the 1st, 4th, 7th, … day.
+    /// `1` means "use the explicit `monthdays` list".
+    #[serde(default = "default_monthday_step")]
+    pub monthday_step: u32,
+    /// Random delay added by systemd, so many machines do not start at the
+    /// exact same second. Zero disables it.
+    #[serde(default)]
+    pub delay_minutes: u32,
+    /// systemd `Persistent=`: run a missed backup after the machine was off.
+    #[serde(default = "default_enabled")]
+    pub catch_up: bool,
+    /// Legacy per-entry AC flag. It now lives on [`BackupRule`] because the
+    /// systemd service is shared by every schedule of a rule; it is read from
+    /// old configurations and never written back.
+    #[serde(default, skip_serializing)]
+    pub only_on_ac: bool,
+    /// Legacy single time, read from old configurations and never written.
+    #[serde(rename = "time", default, skip_serializing)]
+    pub(crate) legacy_time: String,
 }
 
 impl Default for RuleSchedule {
     fn default() -> Self {
         Self {
             enabled: false,
-            mode: default_schedule_mode(),
+            mode: SCHEDULE_CALENDAR.to_string(),
             minutes: default_schedule_minutes(),
-            time: default_schedule_time(),
+            times: default_schedule_times(),
+            days: default_schedule_days(),
             weekdays: default_weekdays(),
+            monthdays: default_monthdays(),
+            monthday_step: default_monthday_step(),
+            delay_minutes: 0,
+            catch_up: true,
+            only_on_ac: false,
+            legacy_time: String::new(),
         }
     }
 }
 
 impl RuleSchedule {
-    fn normalize(&mut self) {
-        if !matches!(
-            self.mode.as_str(),
-            SCHEDULE_INTERVAL | SCHEDULE_DAILY | SCHEDULE_WEEKLY
-        ) {
-            self.mode = SCHEDULE_INTERVAL.to_string();
+    /// Short, stable selector used by the QML editor.
+    pub fn repeat(&self) -> &'static str {
+        if self.mode == SCHEDULE_INTERVAL {
+            return "interval";
         }
-        self.minutes = self.minutes.clamp(5, 7 * 24 * 60);
-        self.time = normalize_time(&self.time);
-        self.weekdays.retain(|day| (1..=7).contains(day));
-        self.weekdays.sort_unstable();
-        self.weekdays.dedup();
-        if self.mode == SCHEDULE_WEEKLY && self.weekdays.is_empty() {
-            self.weekdays = default_weekdays();
+        match self.days.as_str() {
+            DAYS_WEEKDAYS => "weekdays",
+            DAYS_WEEKENDS => "weekends",
+            DAYS_CUSTOM => "custom",
+            DAYS_MONTHLY => "monthly",
+            _ => "daily",
         }
     }
 
-    /// Human readable summary, used by the CLI and as a fallback in QML.
+    fn normalize(&mut self) {
+        // Old configurations had a single `time` next to the mode.
+        if self.times.is_empty() && !self.legacy_time.trim().is_empty() {
+            self.times.push(self.legacy_time.clone());
+        }
+        match self.mode.as_str() {
+            SCHEDULE_DAILY => {
+                self.mode = SCHEDULE_CALENDAR.to_string();
+                self.days = DAYS_EVERY.to_string();
+            }
+            SCHEDULE_WEEKLY => {
+                self.mode = SCHEDULE_CALENDAR.to_string();
+                self.days = DAYS_CUSTOM.to_string();
+            }
+            SCHEDULE_CALENDAR => {}
+            _ => self.mode = SCHEDULE_INTERVAL.to_string(),
+        }
+        self.minutes = self.minutes.clamp(5, 365 * 24 * 60);
+        self.times = normalize_times(&self.times);
+        if !matches!(
+            self.days.as_str(),
+            DAYS_EVERY | DAYS_WEEKDAYS | DAYS_WEEKENDS | DAYS_CUSTOM | DAYS_MONTHLY
+        ) {
+            self.days = DAYS_EVERY.to_string();
+        }
+        self.weekdays.retain(|day| (1..=7).contains(day));
+        self.weekdays.sort_unstable();
+        self.weekdays.dedup();
+        if self.days == DAYS_CUSTOM && self.weekdays.is_empty() {
+            self.weekdays = default_weekdays();
+        }
+        self.monthdays.retain(|day| (1..=31).contains(day));
+        self.monthdays.sort_unstable();
+        self.monthdays.dedup();
+        self.monthday_step = self.monthday_step.clamp(1, 31);
+        if self.days == DAYS_MONTHLY
+            && self.monthday_step == 1
+            && self.monthdays.is_empty()
+        {
+            self.monthdays = default_monthdays();
+        }
+        self.delay_minutes = self.delay_minutes.min(120);
+        self.legacy_time.clear();
+    }
+
+    /// Human readable summary, used by the CLI and tests. QML builds its own
+    /// localized version from the same fields.
     pub fn describe(&self) -> String {
         if !self.enabled {
             return "off".to_string();
         }
-        match self.mode.as_str() {
-            SCHEDULE_DAILY => format!("daily at {}", self.time),
-            SCHEDULE_WEEKLY => {
-                let names = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-                let days: Vec<&str> = self
-                    .weekdays
-                    .iter()
-                    .filter_map(|day| names.get((*day as usize).saturating_sub(1)))
-                    .copied()
-                    .collect();
-                format!("weekly on {} at {}", days.join(", "), self.time)
+        if self.mode == SCHEDULE_INTERVAL {
+            if self.minutes % (24 * 60) == 0 {
+                let days = self.minutes / (24 * 60);
+                return if days == 1 {
+                    "every day".to_string()
+                } else {
+                    format!("every {days} days")
+                };
             }
-            _ => format!("every {} min", self.minutes),
+            if self.minutes % 60 == 0 {
+                return format!("every {} h", self.minutes / 60);
+            }
+            return format!("every {} min", self.minutes);
+        }
+
+        let times = self.times.join(", ");
+        match self.days.as_str() {
+            DAYS_WEEKDAYS => format!("weekdays at {times}"),
+            DAYS_WEEKENDS => format!("weekends at {times}"),
+            DAYS_CUSTOM if self.weekdays.len() == 7 => format!("daily at {times}"),
+            DAYS_CUSTOM => {
+                let names = weekday_names(&self.weekdays);
+                format!("weekly on {names} at {times}")
+            }
+            DAYS_MONTHLY if self.monthday_step > 1 => format!(
+                "every {} day(s) of the month at {times}",
+                self.monthday_step
+            ),
+            DAYS_MONTHLY => format!("monthly on days {} at {times}", join_days(&self.monthdays)),
+            _ => format!("daily at {times}"),
         }
     }
+
+    /// How old the newest snapshot may become before the rule is highlighted.
+    /// This is a heuristic that follows the largest gap between two runs.
+    pub fn stale_after_seconds(&self) -> i64 {
+        if !self.enabled {
+            return 2 * 86400;
+        }
+        if self.mode == SCHEDULE_INTERVAL {
+            return (self.minutes as i64 * 60 * 2).max(2 * 3600);
+        }
+        match self.days.as_str() {
+            DAYS_EVERY => 36 * 3600,
+            DAYS_WEEKDAYS | DAYS_WEEKENDS => 4 * 86400,
+            DAYS_CUSTOM => {
+                if self.weekdays.is_empty() {
+                    return 8 * 86400;
+                }
+                let mut largest = 1i64;
+                for (index, day) in self.weekdays.iter().enumerate() {
+                    let current = *day as i64;
+                    let next = match self.weekdays.get(index + 1) {
+                        Some(next) => *next as i64,
+                        None => self.weekdays[0] as i64 + 7,
+                    };
+                    largest = largest.max(next - current);
+                }
+                ((largest + 1) * 86400).max(2 * 86400)
+            }
+            DAYS_MONTHLY if self.monthday_step > 1 => {
+                ((self.monthday_step as i64 * 2) + 1) * 86400
+            }
+            DAYS_MONTHLY => (self.monthly_max_gap_days() + 7) * 86400,
+            _ => 2 * 86400,
+        }
+    }
+
+    /// Largest gap between two matching days of the month, including the gap
+    /// from December to January. Scans two years so leap and short months are
+    /// both represented; this keeps a rule on the 31st from looking stale in
+    /// February.
+    fn monthly_max_gap_days(&self) -> i64 {
+        if self.monthdays.is_empty() {
+            return 31;
+        }
+        let start = chrono::NaiveDate::from_ymd_opt(2024, 1, 1).unwrap();
+        let mut previous: Option<chrono::NaiveDate> = None;
+        let mut largest = 0i64;
+        for offset in 0..=730i64 {
+            let date = start + chrono::Duration::days(offset);
+            if !self.monthdays.contains(&chrono::Datelike::day(&date)) {
+                continue;
+            }
+            if let Some(previous) = previous {
+                largest = largest.max((date - previous).num_days());
+            }
+            previous = Some(date);
+        }
+        if let Some(last) = previous {
+            for offset in 1..=62i64 {
+                let date = last + chrono::Duration::days(offset);
+                if self.monthdays.contains(&chrono::Datelike::day(&date)) {
+                    largest = largest.max(offset);
+                    break;
+                }
+            }
+        }
+        largest.max(1)
+    }
+
+    /// The next `count` runs as Unix timestamps in the local time zone.
+    /// Interval schedules are relative to the previous run and therefore have
+    /// no predictable timestamps here.
+    pub fn next_runs_epochs(&self, count: usize) -> Vec<i64> {
+        if !self.enabled || self.mode != SCHEDULE_CALENDAR || count == 0 {
+            return Vec::new();
+        }
+        let now = chrono::Local::now();
+        let candidates = self.next_runs_naive(now.naive_local(), count + 2);
+        let mut result = Vec::with_capacity(count);
+        for naive in candidates {
+            let timestamp = match chrono::Local.from_local_datetime(&naive) {
+                chrono::LocalResult::Single(value) => value.timestamp(),
+                // A repeated local time happens twice; the first occurrence
+                // is the one a user expects in a preview.
+                chrono::LocalResult::Ambiguous(first, _) => first.timestamp(),
+                // A time skipped by a DST jump never happens.
+                chrono::LocalResult::None => continue,
+            };
+            if timestamp > now.timestamp() {
+                result.push(timestamp);
+                if result.len() == count {
+                    break;
+                }
+            }
+        }
+        result
+    }
+
+    /// Deterministic helper behind [`Self::next_runs_epochs`].
+    pub fn next_runs_naive(
+        &self,
+        from: chrono::NaiveDateTime,
+        count: usize,
+    ) -> Vec<chrono::NaiveDateTime> {
+        if self.mode != SCHEDULE_CALENDAR || count == 0 {
+            return Vec::new();
+        }
+        let mut result = Vec::with_capacity(count);
+        let start = from.date();
+        for offset in 0..=400i64 {
+            let date = start + chrono::Duration::days(offset);
+            if !self.matches_date(date) {
+                continue;
+            }
+            for time in &self.times {
+                let Some((hour, minute)) = parse_time(time) else {
+                    continue;
+                };
+                let Some(candidate) = date.and_hms_opt(hour, minute, 0) else {
+                    continue;
+                };
+                if candidate <= from {
+                    continue;
+                }
+                result.push(candidate);
+                if result.len() == count {
+                    return result;
+                }
+            }
+        }
+        result
+    }
+
+    fn matches_date(&self, date: chrono::NaiveDate) -> bool {
+        let weekday = chrono::Datelike::weekday(&date).number_from_monday();
+        match self.days.as_str() {
+            DAYS_WEEKDAYS => weekday <= 5,
+            DAYS_WEEKENDS => weekday >= 6,
+            DAYS_CUSTOM => self.weekdays.contains(&weekday),
+            DAYS_MONTHLY => {
+                if self.monthday_step > 1 {
+                    (chrono::Datelike::day(&date) - 1) % self.monthday_step == 0
+                } else {
+                    self.monthdays.contains(&chrono::Datelike::day(&date))
+                }
+            }
+            _ => true,
+        }
+    }
+}
+
+fn weekday_names(days: &[u32]) -> String {
+    const NAMES: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+    if days.len() == 7 {
+        return "every day".to_string();
+    }
+    days.iter()
+        .filter_map(|day| NAMES.get((*day as usize).saturating_sub(1)))
+        .copied()
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn join_days(days: &[u32]) -> String {
+    days.iter()
+        .map(|day| day.to_string())
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// One complete backup rule: what to copy, what to skip and when to run.
@@ -142,8 +452,16 @@ pub struct BackupRule {
     /// means no limit.
     #[serde(default)]
     pub exclude_larger: String,
+    /// Independent schedules for this rule. Each one becomes its own systemd
+    /// timer; all share the rule's sources, exclusions and credential.
     #[serde(default)]
-    pub schedule: RuleSchedule,
+    pub schedules: Vec<RuleSchedule>,
+    /// Wait for AC power before running the shared service.
+    #[serde(default)]
+    pub only_on_ac: bool,
+    /// One old single schedule, migrated into `schedules` on load.
+    #[serde(rename = "schedule", default, skip_serializing)]
+    pub(crate) legacy_schedule: Option<RuleSchedule>,
     /// ID of the rustic key created from this rule's password. Empty until the
     /// user gives the rule its own password.
     #[serde(default)]
@@ -160,7 +478,9 @@ impl Default for BackupRule {
             excludes: Vec::new(),
             one_file_system: false,
             exclude_larger: String::new(),
-            schedule: RuleSchedule::default(),
+            schedules: vec![RuleSchedule::default()],
+            only_on_ac: false,
+            legacy_schedule: None,
             key_id: String::new(),
         }
     }
@@ -181,7 +501,28 @@ impl BackupRule {
         self.sources = clean_paths(&self.sources);
         self.excludes = clean_paths(&self.excludes);
         self.exclude_larger = self.exclude_larger.trim().to_string();
-        self.schedule.normalize();
+
+        if let Some(mut legacy) = self.legacy_schedule.take() {
+            self.only_on_ac |= legacy.only_on_ac;
+            legacy.only_on_ac = false;
+            if self.schedules.is_empty() {
+                legacy.normalize();
+                self.schedules.push(legacy);
+            }
+        }
+        if self.schedules.is_empty() {
+            self.schedules.push(RuleSchedule::default());
+        }
+        self.schedules.truncate(16);
+        for schedule in &mut self.schedules {
+            self.only_on_ac |= schedule.only_on_ac;
+            schedule.only_on_ac = false;
+            schedule.normalize();
+        }
+        if self.schedules.is_empty() {
+            self.schedules.push(RuleSchedule::default());
+        }
+
         // Key IDs are hexadecimal; anything else cannot come from rustic.
         self.key_id = self
             .key_id
@@ -194,6 +535,58 @@ impl BackupRule {
     /// key). A rule without one can still be opened with a repository key.
     pub fn has_password(&self) -> bool {
         !self.key_id.is_empty()
+    }
+
+    pub fn schedule_mut(&mut self, index: usize) -> Option<&mut RuleSchedule> {
+        self.schedules.get_mut(index)
+    }
+
+    pub fn has_enabled_schedule(&self) -> bool {
+        self.schedules.iter().any(|schedule| schedule.enabled)
+    }
+
+    /// Human-readable summary of every enabled schedule, for the CLI and logs.
+    pub fn describe_schedules(&self) -> String {
+        let parts: Vec<String> = self
+            .schedules
+            .iter()
+            .filter(|schedule| schedule.enabled)
+            .map(RuleSchedule::describe)
+            .collect();
+        if parts.is_empty() {
+            "off".to_string()
+        } else {
+            parts.join("; ")
+        }
+    }
+
+    /// The shortest stale threshold among the enabled schedules: if any
+    /// schedule is frequent, the rule should not look overdue because another
+    /// schedule is rare.
+    pub fn stale_after_seconds(&self) -> i64 {
+        self.schedules
+            .iter()
+            .filter(|schedule| schedule.enabled)
+            .map(RuleSchedule::stale_after_seconds)
+            .min()
+            .unwrap_or(2 * 86400)
+    }
+
+    /// Union of the next runs of all enabled schedules.
+    pub fn next_runs_epochs(&self, count: usize) -> Vec<i64> {
+        if !self.enabled || count == 0 {
+            return Vec::new();
+        }
+        let mut epochs: Vec<i64> = self
+            .schedules
+            .iter()
+            .filter(|schedule| schedule.enabled)
+            .flat_map(|schedule| schedule.next_runs_epochs(count + 2))
+            .collect();
+        epochs.sort_unstable();
+        epochs.dedup();
+        epochs.truncate(count);
+        epochs
     }
 }
 
@@ -210,9 +603,20 @@ pub struct Config {
     pub rules: Vec<BackupRule>,
     pub language: String,
     pub notifications: bool,
+    /// Last window size in logical pixels. `0` means "use the default
+    /// 960x640"; the window never shrinks below its 640x480 minimum.
+    #[serde(default)]
+    pub window_width: u32,
+    #[serde(default)]
+    pub window_height: u32,
     pub keep_hourly: u32,
     pub keep_daily: u32,
     pub keep_weekly: u32,
+    /// Hard cap on the number of unpinned snapshots kept per rule. Older
+    /// snapshots beyond this count are deleted even when the hourly/daily/
+    /// weekly policy would keep them. `0` disables the limit.
+    #[serde(default = "default_max_snapshots")]
+    pub max_snapshots: u32,
     /// Minutes without user activity before the in-memory passwords are
     /// dropped; `0` keeps them until the application quits or the user locks.
     #[serde(default = "default_lock_timeout_minutes")]
@@ -263,9 +667,12 @@ impl Default for Config {
             rules: vec![default_rule()],
             language: "auto".into(),
             notifications: true,
+            window_width: 0,
+            window_height: 0,
             keep_hourly: 24,
             keep_daily: 30,
             keep_weekly: 12,
+            max_snapshots: default_max_snapshots(),
             lock_timeout_minutes: default_lock_timeout_minutes(),
             password_mode: default_password_mode(),
             common_key_id: default_common_key_id(),
@@ -352,19 +759,33 @@ fn sanitize_id(value: &str) -> String {
         .collect()
 }
 
-/// Accepts `HH:MM` (and `H:MM`), returns a normalized `HH:MM` or `03:00`.
-fn normalize_time(value: &str) -> String {
+/// Parses `HH:MM` without falling back to a default. Used for lists, where an
+/// invalid entry is dropped instead of silently becoming 03:00.
+fn parse_time(value: &str) -> Option<(u32, u32)> {
     let trimmed = value.trim();
-    let Some((hours, minutes)) = trimmed.split_once(':') else {
-        return default_schedule_time();
-    };
-    let (Ok(hours), Ok(minutes)) = (hours.parse::<u32>(), minutes.parse::<u32>()) else {
-        return default_schedule_time();
-    };
+    let (hours, minutes) = trimmed.split_once(':')?;
+    let hours = hours.parse::<u32>().ok()?;
+    let minutes = minutes.parse::<u32>().ok()?;
     if hours > 23 || minutes > 59 {
-        return default_schedule_time();
+        return None;
     }
-    format!("{hours:02}:{minutes:02}")
+    Some((hours, minutes))
+}
+
+fn normalize_times(values: &[String]) -> Vec<String> {
+    let mut times: Vec<String> = values
+        .iter()
+        .filter_map(|value| parse_time(value))
+        .map(|(hours, minutes)| format!("{hours:02}:{minutes:02}"))
+        .collect();
+    times.sort();
+    times.dedup();
+    times.truncate(24);
+    if times.is_empty() {
+        vec![default_schedule_time()]
+    } else {
+        times
+    }
 }
 
 impl Config {
@@ -511,8 +932,10 @@ impl Config {
         let temporary = path.with_extension("json.tmp");
         {
             let mut file = fs::File::create(&temporary)?;
+            // No fsync here: settings are saved on every checkbox click, and
+            // forcing the disk on each one makes the UI stutter. The rename
+            // below is atomic, so a crash never leaves a half-written file.
             file.write_all(text.as_bytes())?;
-            file.sync_all()?;
         }
         // Do not replace a good backup with a corrupt primary.
         let primary_is_valid = fs::read_to_string(&path)
@@ -567,8 +990,9 @@ impl Config {
             rule.enabled = true;
             rule.sources = std::mem::take(&mut self.sources);
             rule.excludes = std::mem::take(&mut self.excludes);
-            rule.schedule.enabled = self.schedule_enabled;
-            rule.schedule.minutes = self.schedule_minutes;
+            rule.schedules[0].enabled = self.schedule_enabled;
+            rule.schedules[0].mode = SCHEDULE_INTERVAL.to_string();
+            rule.schedules[0].minutes = self.schedule_minutes;
             self.rules.push(rule);
         }
         self.sources.clear();
@@ -594,6 +1018,17 @@ impl Config {
         self.keep_hourly = self.keep_hourly.clamp(1, 24 * 30);
         self.keep_daily = self.keep_daily.min(3650);
         self.keep_weekly = self.keep_weekly.min(520);
+        self.max_snapshots = self.max_snapshots.min(100_000);
+        self.window_width = if self.window_width == 0 {
+            0
+        } else {
+            self.window_width.clamp(640, 100_000)
+        };
+        self.window_height = if self.window_height == 0 {
+            0
+        } else {
+            self.window_height.clamp(480, 100_000)
+        };
         self.lock_timeout_minutes = self.lock_timeout_minutes.min(7 * 24 * 60);
         if self.password_mode != PASSWORD_MODE_COMMON {
             self.password_mode = PASSWORD_MODE_PER_RULE.to_string();
@@ -649,7 +1084,7 @@ impl Config {
     pub fn add_rule(&mut self, name: String) -> String {
         let id = self.next_rule_id();
         let mut rule = BackupRule::new(id.clone(), name);
-        rule.schedule.enabled = false;
+        rule.schedules[0].enabled = false;
         // In common-password mode a new rule joins the existing common key
         // immediately, so opening it asks for the same password.
         if self.common_mode() {
@@ -827,55 +1262,262 @@ impl Config {
         }
     }
 
-    pub fn set_rule_schedule_enabled(&mut self, id: &str, enabled: bool) {
+    /// Enables or disables one schedule entry.
+    pub fn set_rule_schedule_enabled(&mut self, id: &str, index: usize, enabled: bool) {
         if let Some(rule) = self.rule_mut(id) {
-            rule.schedule.enabled = enabled;
-            let _ = self.save();
-        }
-    }
-
-    pub fn set_rule_schedule_mode(&mut self, id: &str, mode: String) {
-        if let Some(rule) = self.rule_mut(id) {
-            if matches!(
-                mode.as_str(),
-                SCHEDULE_INTERVAL | SCHEDULE_DAILY | SCHEDULE_WEEKLY
-            ) {
-                rule.schedule.mode = mode;
+            if let Some(schedule) = rule.schedule_mut(index) {
+                schedule.enabled = enabled;
                 let _ = self.save();
             }
         }
     }
 
-    pub fn set_rule_schedule_minutes(&mut self, id: &str, minutes: i32) {
+    /// The rule-level "Automatic" switch: enables or disables every schedule.
+    pub fn set_rule_schedules_enabled(&mut self, id: &str, enabled: bool) {
         if let Some(rule) = self.rule_mut(id) {
-            rule.schedule.minutes = (minutes.max(5) as u32).min(7 * 24 * 60);
+            if rule.schedules.is_empty() {
+                rule.schedules.push(RuleSchedule::default());
+            }
+            for schedule in &mut rule.schedules {
+                schedule.enabled = enabled;
+            }
             let _ = self.save();
         }
     }
 
-    pub fn set_rule_schedule_time(&mut self, id: &str, time: String) {
+    /// Adds another schedule, starting as a copy of the last one. The user can
+    /// change the days and times without re-entering the common options.
+    pub fn add_rule_schedule(&mut self, id: &str) -> i32 {
         if let Some(rule) = self.rule_mut(id) {
-            rule.schedule.time = normalize_time(&time);
+            let mut schedule = rule.schedules.last().cloned().unwrap_or_default();
+            schedule.enabled = true;
+            rule.schedules.push(schedule);
+            let index = rule.schedules.len().saturating_sub(1);
+            let _ = self.save();
+            index as i32
+        } else {
+            -1
+        }
+    }
+
+    /// Removes one schedule. The last entry is reset to a disabled default so
+    /// the editor always has something to show.
+    pub fn remove_rule_schedule(&mut self, id: &str, index: usize) {
+        if let Some(rule) = self.rule_mut(id) {
+            if index >= rule.schedules.len() {
+                return;
+            }
+            if rule.schedules.len() > 1 {
+                rule.schedules.remove(index);
+            } else {
+                rule.schedules[0] = RuleSchedule::default();
+            }
             let _ = self.save();
         }
     }
 
-    pub fn set_rule_weekday(&mut self, id: &str, day: i32, enabled: bool) {
+    /// Creates a copy of a rule with a new ID. Sources, exclusions, options and
+    /// schedules are copied; the password/credential is not, unless the app is
+    /// in common-password mode.
+    pub fn duplicate_rule(&mut self, id: &str, name: String) -> String {
+        let Some(source) = self.rule(id).cloned() else {
+            return String::new();
+        };
+        let new_id = self.next_rule_id();
+        let mut copy = source;
+        copy.id = new_id.clone();
+        copy.name = name.trim().to_string();
+        copy.key_id = if self.common_mode() {
+            self.common_key_id.clone()
+        } else {
+            String::new()
+        };
+        copy.legacy_schedule = None;
+        self.rules.push(copy);
+        let _ = self.save();
+        new_id
+    }
+
+    /// Changes the repeat selector of one schedule: `interval`, `daily`,
+    /// `weekdays`, `weekends`, `custom` or `monthly`.
+    pub fn set_rule_repeat(&mut self, id: &str, index: usize, repeat: &str) {
+        if let Some(rule) = self.rule_mut(id) {
+            if let Some(schedule) = rule.schedule_mut(index) {
+                match repeat {
+                    "interval" => {
+                        schedule.mode = SCHEDULE_INTERVAL.to_string();
+                    }
+                    "daily" => {
+                        schedule.mode = SCHEDULE_CALENDAR.to_string();
+                        schedule.days = DAYS_EVERY.to_string();
+                    }
+                    "weekdays" => {
+                        schedule.mode = SCHEDULE_CALENDAR.to_string();
+                        schedule.days = DAYS_WEEKDAYS.to_string();
+                    }
+                    "weekends" => {
+                        schedule.mode = SCHEDULE_CALENDAR.to_string();
+                        schedule.days = DAYS_WEEKENDS.to_string();
+                    }
+                    "custom" => {
+                        schedule.mode = SCHEDULE_CALENDAR.to_string();
+                        schedule.days = DAYS_CUSTOM.to_string();
+                        if schedule.weekdays.is_empty() {
+                            schedule.weekdays = default_weekdays();
+                        }
+                    }
+                    "monthly" => {
+                        schedule.mode = SCHEDULE_CALENDAR.to_string();
+                        schedule.days = DAYS_MONTHLY.to_string();
+                        if schedule.monthdays.is_empty() {
+                            schedule.monthdays = default_monthdays();
+                        }
+                    }
+                    _ => return,
+                }
+                let _ = self.save();
+            }
+        }
+    }
+
+    pub fn set_rule_schedule_minutes(&mut self, id: &str, index: usize, minutes: i32) {
+        if let Some(rule) = self.rule_mut(id) {
+            if let Some(schedule) = rule.schedule_mut(index) {
+                schedule.minutes = (minutes.max(5) as u32).min(365 * 24 * 60);
+                let _ = self.save();
+            }
+        }
+    }
+
+    /// Adds one clock time to a calendar schedule. Duplicates are ignored and
+    /// the list stays sorted.
+    pub fn add_rule_schedule_time(&mut self, id: &str, index: usize, time: String) {
+        let Some((hours, minutes)) = parse_time(&time) else {
+            return;
+        };
+        let normalized = format!("{hours:02}:{minutes:02}");
+        if let Some(rule) = self.rule_mut(id) {
+            if let Some(schedule) = rule.schedule_mut(index) {
+                if schedule.times.contains(&normalized) {
+                    return;
+                }
+                schedule.mode = SCHEDULE_CALENDAR.to_string();
+                schedule.times.push(normalized);
+                schedule.times.sort();
+                schedule.times.truncate(24);
+                let _ = self.save();
+            }
+        }
+    }
+
+    /// Removes one time. The last remaining time is kept: a calendar schedule
+    /// without a time would never run.
+    pub fn remove_rule_schedule_time(&mut self, id: &str, index: usize, time_index: usize) {
+        if let Some(rule) = self.rule_mut(id) {
+            if let Some(schedule) = rule.schedule_mut(index) {
+                if schedule.times.len() > 1 && time_index < schedule.times.len() {
+                    schedule.times.remove(time_index);
+                    let _ = self.save();
+                }
+            }
+        }
+    }
+
+    pub fn set_rule_weekday(&mut self, id: &str, index: usize, day: i32, enabled: bool) {
         if !(1..=7).contains(&day) {
             return;
         }
         if let Some(rule) = self.rule_mut(id) {
-            let day = day as u32;
-            rule.schedule.weekdays.retain(|known| *known != day);
-            if enabled {
-                rule.schedule.weekdays.push(day);
+            if let Some(schedule) = rule.schedule_mut(index) {
+                schedule.mode = SCHEDULE_CALENDAR.to_string();
+                schedule.days = DAYS_CUSTOM.to_string();
+                let day = day as u32;
+                schedule.weekdays.retain(|known| *known != day);
+                if enabled {
+                    schedule.weekdays.push(day);
+                }
+                // A weekly rule needs at least one day; re-check the last one
+                // instead of writing an empty OnCalendar= line.
+                if schedule.weekdays.is_empty() {
+                    schedule.weekdays.push(day);
+                }
+                schedule.weekdays.sort_unstable();
+                let _ = self.save();
             }
-            // A weekly rule needs at least one day; re-check the last one
-            // instead of writing an empty OnCalendar= line.
-            if rule.schedule.weekdays.is_empty() {
-                rule.schedule.weekdays.push(day);
+        }
+    }
+
+    /// Adds an explicit day of the month (1 … 31) and switches the monthly
+    /// pattern back from "every N days" to the picked list.
+    pub fn add_rule_monthday(&mut self, id: &str, index: usize, day: i32) {
+        if !(1..=31).contains(&day) {
+            return;
+        }
+        if let Some(rule) = self.rule_mut(id) {
+            if let Some(schedule) = rule.schedule_mut(index) {
+                schedule.mode = SCHEDULE_CALENDAR.to_string();
+                schedule.days = DAYS_MONTHLY.to_string();
+                schedule.monthday_step = 1;
+                let day = day as u32;
+                if !schedule.monthdays.contains(&day) {
+                    schedule.monthdays.push(day);
+                    schedule.monthdays.sort_unstable();
+                    let _ = self.save();
+                }
             }
-            rule.schedule.weekdays.sort_unstable();
+        }
+    }
+
+    /// Removes a picked day of the month. The last one is kept.
+    pub fn remove_rule_monthday(&mut self, id: &str, index: usize, day_index: usize) {
+        if let Some(rule) = self.rule_mut(id) {
+            if let Some(schedule) = rule.schedule_mut(index) {
+                if schedule.monthdays.len() > 1 && day_index < schedule.monthdays.len() {
+                    schedule.monthdays.remove(day_index);
+                    let _ = self.save();
+                }
+            }
+        }
+    }
+
+    /// `3` means the 1st, 4th, 7th, … day of every month; `1` restores the
+    /// explicit `monthdays` list.
+    pub fn set_rule_monthday_step(&mut self, id: &str, index: usize, step: i32) {
+        if let Some(rule) = self.rule_mut(id) {
+            if let Some(schedule) = rule.schedule_mut(index) {
+                schedule.mode = SCHEDULE_CALENDAR.to_string();
+                schedule.days = DAYS_MONTHLY.to_string();
+                schedule.monthday_step = (step.max(1) as u32).min(31);
+                if schedule.monthday_step == 1 && schedule.monthdays.is_empty() {
+                    schedule.monthdays = default_monthdays();
+                }
+                let _ = self.save();
+            }
+        }
+    }
+
+    pub fn set_rule_schedule_delay(&mut self, id: &str, index: usize, minutes: i32) {
+        if let Some(rule) = self.rule_mut(id) {
+            if let Some(schedule) = rule.schedule_mut(index) {
+                schedule.delay_minutes = (minutes.max(0) as u32).min(120);
+                let _ = self.save();
+            }
+        }
+    }
+
+    pub fn set_rule_schedule_catch_up(&mut self, id: &str, index: usize, enabled: bool) {
+        if let Some(rule) = self.rule_mut(id) {
+            if let Some(schedule) = rule.schedule_mut(index) {
+                schedule.catch_up = enabled;
+                let _ = self.save();
+            }
+        }
+    }
+
+    /// Rule-level: the shared systemd service waits for mains power.
+    pub fn set_rule_only_on_ac(&mut self, id: &str, enabled: bool) {
+        if let Some(rule) = self.rule_mut(id) {
+            rule.only_on_ac = enabled;
             let _ = self.save();
         }
     }
@@ -1189,8 +1831,9 @@ mod tests {
         assert_eq!(rule.id, "default");
         assert_eq!(rule.sources, ["/home/u/a", "/home/u/b"]);
         assert_eq!(rule.excludes, ["/home/u/a/cache"]);
-        assert!(rule.schedule.enabled);
-        assert_eq!(rule.schedule.minutes, 90);
+        assert!(rule.schedules[0].enabled);
+        assert_eq!(rule.schedules[0].minutes, 90);
+        assert_eq!(rule.schedules[0].mode, SCHEDULE_INTERVAL);
     }
 
     #[test]
@@ -1199,9 +1842,10 @@ mod tests {
         let mut rule = BackupRule::new("work".to_string(), "Work".to_string());
         rule.sources = vec!["/home/u/work".to_string()];
         rule.excludes = vec!["*.tmp".to_string()];
-        rule.schedule.mode = SCHEDULE_WEEKLY.to_string();
-        rule.schedule.time = "7:5".to_string();
-        rule.schedule.weekdays = vec![7, 1, 1];
+        rule.schedules[0].mode = SCHEDULE_CALENDAR.to_string();
+        rule.schedules[0].days = DAYS_CUSTOM.to_string();
+        rule.schedules[0].times = vec!["7:5".to_string()];
+        rule.schedules[0].weekdays = vec![7, 1, 1];
         config.rules.push(rule);
         config.normalize(false);
 
@@ -1215,9 +1859,291 @@ mod tests {
         let rule = loaded.rules.last().unwrap();
         assert_eq!(rule.name, "Work");
         assert_eq!(rule.sources, ["/home/u/work"]);
-        assert_eq!(rule.schedule.mode, SCHEDULE_WEEKLY);
-        assert_eq!(rule.schedule.time, "07:05");
-        assert_eq!(rule.schedule.weekdays, [1, 7]);
+        assert_eq!(rule.schedules[0].mode, SCHEDULE_CALENDAR);
+        assert_eq!(rule.schedules[0].days, DAYS_CUSTOM);
+        assert_eq!(rule.schedules[0].times, ["07:05"]);
+        assert_eq!(rule.schedules[0].weekdays, [1, 7]);
+    }
+
+    #[test]
+    fn legacy_daily_and_weekly_modes_are_migrated() {
+        let config = parse(
+            r#"{
+                "repo": "/tmp/repo",
+                "rules": [{
+                    "id": "r1",
+                    "name": "R",
+                    "schedule": {
+                        "enabled": true,
+                        "mode": "weekly",
+                        "time": "7:5",
+                        "weekdays": [7, 1, 1, 5]
+                    }
+                }],
+                "language": "en",
+                "notifications": true,
+                "keep_hourly": 24,
+                "keep_daily": 30,
+                "keep_weekly": 12
+            }"#,
+        );
+        let schedule = &config.rules[0].schedules[0];
+        assert_eq!(schedule.mode, SCHEDULE_CALENDAR);
+        assert_eq!(schedule.days, DAYS_CUSTOM);
+        assert_eq!(schedule.times, ["07:05"]);
+        assert_eq!(schedule.weekdays, [1, 5, 7]);
+
+        let text = serde_json::to_string(&config).unwrap();
+        assert!(!text.contains("\"time\""));
+        assert!(text.contains("\"times\""));
+    }
+
+    #[test]
+    fn times_are_sorted_deduplicated_and_validated() {
+        let mut rule = BackupRule::new("r".into(), "R".into());
+        rule.schedules[0].mode = SCHEDULE_CALENDAR.to_string();
+        rule.schedules[0].times = vec![
+            "18:00".into(),
+            "2:0".into(),
+            "18:00".into(),
+            "25:00".into(),
+            "bad".into(),
+        ];
+        rule.normalize();
+        assert_eq!(rule.schedules[0].times, ["02:00", "18:00"]);
+        assert!(rule.schedules[0].catch_up);
+        assert!(!rule.only_on_ac);
+    }
+
+    #[test]
+    fn repeat_selector_updates_the_day_fields() {
+        let mut config = Config::default();
+        let id = config.rules[0].id.clone();
+        config.set_rule_repeat(&id, 0, "weekdays");
+        assert_eq!(config.rules[0].schedules[0].mode, SCHEDULE_CALENDAR);
+        assert_eq!(config.rules[0].schedules[0].days, DAYS_WEEKDAYS);
+
+        config.set_rule_repeat(&id, 0, "monthly");
+        assert_eq!(config.rules[0].schedules[0].days, DAYS_MONTHLY);
+        assert_eq!(config.rules[0].schedules[0].monthdays, [1]);
+
+        config.set_rule_repeat(&id, 0, "interval");
+        assert_eq!(config.rules[0].schedules[0].mode, SCHEDULE_INTERVAL);
+        assert_eq!(config.rules[0].schedules[0].repeat(), "interval");
+    }
+
+    #[test]
+    fn schedule_times_and_month_days_stay_consistent() {
+        let mut config = Config::default();
+        let id = config.rules[0].id.clone();
+        config.set_rule_repeat(&id, 0, "daily");
+        config.add_rule_schedule_time(&id, 0, "18:00".into());
+        config.add_rule_schedule_time(&id, 0, "2:00".into());
+        config.add_rule_schedule_time(&id, 0, "18:00".into());
+        config.add_rule_schedule_time(&id, 0, "not a time".into());
+        assert_eq!(config.rules[0].schedules[0].times, ["02:00", "03:00", "18:00"]);
+
+        config.remove_rule_schedule_time(&id, 0, 0);
+        assert_eq!(config.rules[0].schedules[0].times, ["03:00", "18:00"]);
+        config.remove_rule_schedule_time(&id, 0, 0);
+        assert_eq!(config.rules[0].schedules[0].times, ["18:00"]);
+        config.remove_rule_schedule_time(&id, 0, 0);
+        assert_eq!(config.rules[0].schedules[0].times, ["18:00"]);
+
+        config.add_rule_monthday(&id, 0, 15);
+        config.add_rule_monthday(&id, 0, 1);
+        config.add_rule_monthday(&id, 0, 15);
+        assert_eq!(config.rules[0].schedules[0].monthdays, [1, 15]);
+        config.remove_rule_monthday(&id, 0, 0);
+        assert_eq!(config.rules[0].schedules[0].monthdays, [15]);
+        config.remove_rule_monthday(&id, 0, 0);
+        assert_eq!(config.rules[0].schedules[0].monthdays, [15]);
+    }
+
+    #[test]
+    fn stale_after_follows_the_largest_gap() {
+        let mut rule = BackupRule::new("r".into(), "R".into());
+        rule.schedules[0].enabled = true;
+        rule.schedules[0].mode = SCHEDULE_INTERVAL.to_string();
+        rule.schedules[0].minutes = 60;
+        assert_eq!(rule.stale_after_seconds(), 2 * 3600);
+
+        rule.schedules[0].mode = SCHEDULE_CALENDAR.to_string();
+        rule.schedules[0].days = DAYS_WEEKDAYS.to_string();
+        assert_eq!(rule.stale_after_seconds(), 4 * 86400);
+
+        rule.schedules[0].days = DAYS_CUSTOM.to_string();
+        rule.schedules[0].weekdays = vec![3, 6];
+        assert_eq!(rule.stale_after_seconds(), 5 * 86400);
+
+        rule.schedules[0].days = DAYS_MONTHLY.to_string();
+        rule.schedules[0].monthday_step = 3;
+        assert_eq!(rule.stale_after_seconds(), 7 * 86400);
+
+        // A rule on the 31st has a two-month gap whenever February has no
+        // 31st; it must not be marked stale in between.
+        rule.schedules[0].monthday_step = 1;
+        rule.schedules[0].monthdays = vec![31];
+        assert!(rule.stale_after_seconds() > 60 * 86400);
+
+        rule.schedules[0].monthdays = vec![1];
+        assert!(rule.stale_after_seconds() < 40 * 86400);
+    }
+
+    #[test]
+    fn monthday_step_survives_a_round_trip() {
+        let mut config = Config::default();
+        let id = config.rules[0].id.clone();
+        config.set_rule_monthday_step(&id, 0, 3);
+        let text = serde_json::to_string(&config).unwrap();
+        let loaded = parse(&text);
+        assert_eq!(loaded.rules[0].schedules[0].days, DAYS_MONTHLY);
+        assert_eq!(loaded.rules[0].schedules[0].monthday_step, 3);
+
+        // Going back to a fixed day must not leave an empty day list (which
+        // would silently become "every day").
+        config.rules[0].schedules[0].monthdays.clear();
+        config.set_rule_monthday_step(&id, 0, 1);
+        assert_eq!(config.rules[0].schedules[0].monthdays, [1]);
+    }
+
+    #[test]
+    fn multiple_schedules_round_trip() {
+        let mut config = Config::default();
+        let id = config.rules[0].id.clone();
+        config.set_rule_schedules_enabled(&id, true);
+        config.set_rule_repeat(&id, 0, "weekdays");
+        config.add_rule_schedule_time(&id, 0, "18:00".into());
+        let second = config.add_rule_schedule(&id);
+        assert_eq!(second, 1);
+        config.set_rule_repeat(&id, 1, "weekends");
+        config.rules[0].schedules[1].times.clear();
+        config.add_rule_schedule_time(&id, 1, "12:00".into());
+
+        assert_eq!(config.rules[0].schedules.len(), 2);
+        assert!(config.rules[0].schedules[0].enabled);
+        assert!(config.rules[0].schedules[1].enabled);
+        assert_eq!(config.rules[0].schedules[1].days, DAYS_WEEKENDS);
+
+        let text = serde_json::to_string(&config).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert!(value["rules"][0].get("schedules").is_some());
+        assert!(value["rules"][0].get("schedule").is_none());
+        let loaded = parse(&text);
+        assert_eq!(loaded.rules[0].schedules.len(), 2);
+        assert_eq!(loaded.rules[0].schedules[0].times, ["03:00", "18:00"]);
+        assert_eq!(loaded.rules[0].schedules[1].times, ["12:00"]);
+        assert_eq!(loaded.rules[0].schedules[1].days, DAYS_WEEKENDS);
+    }
+
+    #[test]
+    fn schedules_can_be_toggled_together() {
+        let mut config = Config::default();
+        let id = config.rules[0].id.clone();
+        config.add_rule_schedule(&id);
+        assert_eq!(config.rules[0].schedules.len(), 2);
+
+        config.set_rule_schedules_enabled(&id, true);
+        assert!(config.rules[0].has_enabled_schedule());
+        assert!(config.rules[0].schedules.iter().all(|schedule| schedule.enabled));
+
+        config.set_rule_schedules_enabled(&id, false);
+        assert!(!config.rules[0].has_enabled_schedule());
+        assert!(config.rules[0].schedules.iter().all(|schedule| !schedule.enabled));
+    }
+
+    #[test]
+    fn the_last_schedule_is_reset_instead_of_removed() {
+        let mut config = Config::default();
+        let id = config.rules[0].id.clone();
+        config.remove_rule_schedule(&id, 0);
+        assert_eq!(config.rules[0].schedules.len(), 1);
+        assert!(!config.rules[0].schedules[0].enabled);
+    }
+
+    #[test]
+    fn duplicate_rule_copies_the_configuration() {
+        let mut config = Config::default();
+        let id = config.rules[0].id.clone();
+        config.rules[0].sources.clear();
+        config.add_rule_source(&id, "/home/u/work".into());
+        config.add_rule_schedule(&id);
+        config.set_rule_only_on_ac(&id, true);
+        config.rules[0].key_id = "deadbeef".into();
+
+        let copy_id = config.duplicate_rule(&id, "Copy".into());
+        assert_ne!(copy_id, id);
+        let copy = config.rule(&copy_id).unwrap();
+        assert_eq!(copy.name, "Copy");
+        assert_eq!(copy.sources, ["/home/u/work"]);
+        assert_eq!(copy.schedules.len(), 2);
+        assert!(copy.only_on_ac);
+        assert_eq!(config.rules.len(), 2);
+    }
+
+    #[test]
+    fn duplicate_rule_keeps_the_common_key() {
+        let mut config = Config::default();
+        config.set_password_mode(PASSWORD_MODE_COMMON);
+        config.bind_common_key("abc123".into());
+        let id = config.rules[0].id.clone();
+        let copy_id = config.duplicate_rule(&id, "Copy".into());
+        assert_eq!(config.rule(&copy_id).unwrap().key_id, "abc123");
+    }
+
+    #[test]
+    fn legacy_schedule_moves_ac_power_to_the_rule() {
+        let config = parse(
+            r#"{
+                "repo": "/tmp/repo",
+                "rules": [{
+                    "id": "r1",
+                    "name": "R",
+                    "schedule": {
+                        "enabled": true,
+                        "mode": "daily",
+                        "time": "03:00",
+                        "only_on_ac": true
+                    }
+                }],
+                "language": "en",
+                "notifications": true,
+                "keep_hourly": 24,
+                "keep_daily": 30,
+                "keep_weekly": 12
+            }"#,
+        );
+        assert_eq!(config.rules[0].schedules.len(), 1);
+        assert!(config.rules[0].only_on_ac);
+        assert!(!config.rules[0].schedules[0].only_on_ac);
+        let text = serde_json::to_string(&config).unwrap();
+        assert!(text.contains("\"schedules\""));
+        assert!(!text.contains("\"schedule\""));
+    }
+
+    #[test]
+    fn rule_next_runs_are_the_union_of_its_schedules() {
+        let mut rule = BackupRule::new("r".into(), "R".into());
+        rule.schedules[0].enabled = true;
+        rule.schedules[0].times = vec!["03:00".into()];
+        rule.schedules[0].days = DAYS_EVERY.to_string();
+        let mut second = rule.schedules[0].clone();
+        second.times = vec!["15:00".into()];
+        rule.schedules.push(second);
+        let from = chrono::NaiveDate::from_ymd_opt(2026, 11, 22)
+            .unwrap()
+            .and_hms_opt(04, 0, 0)
+            .unwrap();
+        let runs = rule
+            .schedules
+            .iter()
+            .flat_map(|schedule| schedule.next_runs_naive(from, 2))
+            .collect::<Vec<_>>();
+        let mut runs: Vec<String> = runs.iter().map(|run| run.to_string()).collect();
+        runs.sort();
+        assert_eq!(runs[0], "2026-11-22 15:00:00");
+        assert_eq!(runs[1], "2026-11-23 03:00:00");
+        assert!(rule.stale_after_seconds() <= 36 * 3600);
     }
 
     #[test]
@@ -1298,6 +2224,47 @@ mod tests {
             }"#,
         );
         assert_eq!(config.lock_timeout_minutes, 15);
+        assert_eq!(config.max_snapshots, 100);
+    }
+
+    #[test]
+    fn snapshot_count_limit_defaults_and_is_capped() {
+        let mut config = Config::default();
+        assert_eq!(config.max_snapshots, 100);
+        config.max_snapshots = 0;
+        config.normalize(false);
+        assert_eq!(config.max_snapshots, 0);
+        config.max_snapshots = u32::MAX;
+        config.normalize(false);
+        assert_eq!(config.max_snapshots, 100_000);
+    }
+
+    #[test]
+    fn window_size_round_trips_and_is_clamped() {
+        let mut config = Config::default();
+        assert_eq!((config.window_width, config.window_height), (0, 0));
+
+        config.window_width = 900;
+        config.window_height = 700;
+        let text = serde_json::to_string(&config).unwrap();
+        let loaded = parse(&text);
+        assert_eq!(
+            (loaded.window_width, loaded.window_height),
+            (900, 700)
+        );
+
+        config.window_width = 200;
+        config.window_height = 100;
+        config.normalize(false);
+        assert_eq!((config.window_width, config.window_height), (640, 480));
+
+        config.window_width = u32::MAX;
+        config.window_height = u32::MAX;
+        config.normalize(false);
+        assert_eq!(
+            (config.window_width, config.window_height),
+            (100_000, 100_000)
+        );
     }
 
     #[test]

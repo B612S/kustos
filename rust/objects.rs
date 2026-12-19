@@ -14,10 +14,10 @@ use qmetaobject::*;
 use std::collections::HashMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use crate::config::{self, BackupRule, Config};
+use crate::config::{self, BackupRule, Config, RuleSchedule};
 use crate::format;
 use crate::joblock::JobLock;
 use crate::paths;
@@ -54,6 +54,40 @@ fn list_of_ints(values: &[u32]) -> QVariant {
     QVariant::from(list)
 }
 
+fn list_of_numbers(values: &[i64]) -> QVariant {
+    let mut list = QVariantList::default();
+    for value in values {
+        // QML numbers are doubles; Unix timestamps fit exactly until well
+        // beyond the lifetime of this application.
+        list.push(QVariant::from(*value as f64));
+    }
+    QVariant::from(list)
+}
+
+fn schedule_map(schedule: &RuleSchedule) -> QVariant {
+    map_of(vec![
+        ("enabled", QVariant::from(schedule.enabled)),
+        ("mode", QVariant::from(qstr(&schedule.mode))),
+        ("repeat", QVariant::from(qstr(schedule.repeat()))),
+        ("minutes", QVariant::from(schedule.minutes as i32)),
+        ("times", list_of_strings(&schedule.times)),
+        ("days", QVariant::from(qstr(&schedule.days))),
+        ("weekdays", list_of_ints(&schedule.weekdays)),
+        ("monthdays", list_of_ints(&schedule.monthdays)),
+        ("monthdayStep", QVariant::from(schedule.monthday_step as i32)),
+        ("delayMinutes", QVariant::from(schedule.delay_minutes as i32)),
+        ("catchUp", QVariant::from(schedule.catch_up)),
+    ])
+}
+
+fn schedules_of(rule: &BackupRule) -> QVariant {
+    let mut list = QVariantList::default();
+    for schedule in &rule.schedules {
+        list.push(schedule_map(schedule));
+    }
+    QVariant::from(list)
+}
+
 fn rule_map(rule: &BackupRule) -> QVariant {
     map_of(vec![
         ("id", QVariant::from(qstr(&rule.id))),
@@ -65,15 +99,16 @@ fn rule_map(rule: &BackupRule) -> QVariant {
         ("excludeLarger", QVariant::from(qstr(&rule.exclude_larger))),
         ("passwordSet", QVariant::from(rule.has_password())),
         (
-            "schedule",
-            map_of(vec![
-                ("enabled", QVariant::from(rule.schedule.enabled)),
-                ("mode", QVariant::from(qstr(&rule.schedule.mode))),
-                ("minutes", QVariant::from(rule.schedule.minutes as i32)),
-                ("time", QVariant::from(qstr(&rule.schedule.time))),
-                ("weekdays", list_of_ints(&rule.schedule.weekdays)),
-            ]),
+            "staleAfterSeconds",
+            QVariant::from(rule.stale_after_seconds() as f64),
         ),
+        (
+            "scheduleEnabled",
+            QVariant::from(rule.has_enabled_schedule()),
+        ),
+        ("onlyOnAc", QVariant::from(rule.only_on_ac)),
+        ("schedules", schedules_of(rule)),
+        ("nextRuns", list_of_numbers(&rule.next_runs_epochs(3))),
     ])
 }
 
@@ -91,9 +126,13 @@ pub struct ConfigObject {
     repo_changed: qt_signal!(),
     notifications: qt_property!(bool; NOTIFY notifications_changed),
     notifications_changed: qt_signal!(),
-    keep_hourly: qt_property!(i32; NOTIFY retention_changed),
-    keep_daily: qt_property!(i32; NOTIFY retention_changed),
-    keep_weekly: qt_property!(i32; NOTIFY retention_changed),
+    windowWidth: qt_property!(i32; NOTIFY window_changed),
+    windowHeight: qt_property!(i32; NOTIFY window_changed),
+    window_changed: qt_signal!(),
+    keepHourly: qt_property!(i32; NOTIFY retention_changed),
+    keepDaily: qt_property!(i32; NOTIFY retention_changed),
+    keepWeekly: qt_property!(i32; NOTIFY retention_changed),
+    maxSnapshots: qt_property!(i32; NOTIFY retention_changed),
     retention_changed: qt_signal!(),
     lockTimeoutMinutes: qt_property!(i32; NOTIFY lock_timeout_changed),
     lock_timeout_changed: qt_signal!(),
@@ -137,19 +176,25 @@ pub struct ConfigObject {
     setKeepHourly: qt_method!(fn setKeepHourly(&mut self, value: i32) {
         self.config.keep_hourly = value.clamp(1, 720) as u32;
         let _ = self.config.save();
-        self.keep_hourly = self.config.keep_hourly as i32;
+        self.keepHourly = self.config.keep_hourly as i32;
         self.retention_changed();
     }),
     setKeepDaily: qt_method!(fn setKeepDaily(&mut self, value: i32) {
         self.config.keep_daily = value.max(0) as u32;
         let _ = self.config.save();
-        self.keep_daily = self.config.keep_daily as i32;
+        self.keepDaily = self.config.keep_daily as i32;
         self.retention_changed();
     }),
     setKeepWeekly: qt_method!(fn setKeepWeekly(&mut self, value: i32) {
         self.config.keep_weekly = value.max(0) as u32;
         let _ = self.config.save();
-        self.keep_weekly = self.config.keep_weekly as i32;
+        self.keepWeekly = self.config.keep_weekly as i32;
+        self.retention_changed();
+    }),
+    setMaxSnapshots: qt_method!(fn setMaxSnapshots(&mut self, value: i32) {
+        self.config.max_snapshots = value.clamp(0, 100_000) as u32;
+        let _ = self.config.save();
+        self.maxSnapshots = self.config.max_snapshots as i32;
         self.retention_changed();
     }),
     setLockTimeoutMinutes: qt_method!(fn setLockTimeoutMinutes(&mut self, value: i32) {
@@ -182,6 +227,29 @@ pub struct ConfigObject {
         }
         QVariant::from(list)
     }),
+    /// Lightweight metadata for the rule editor after a schedule edit.
+    ruleMeta: qt_method!(fn ruleMeta(&self, id: QString) -> QVariant {
+        if let Some(rule) = self.config.rule(&id.to_string()) {
+            map_of(vec![
+                (
+                    "scheduleEnabled",
+                    QVariant::from(rule.has_enabled_schedule()),
+                ),
+                ("nextRuns", list_of_numbers(&rule.next_runs_epochs(3))),
+            ])
+        } else {
+            map_of(vec![])
+        }
+    }),
+    /// One schedule entry, without building every rule's map and next-run
+    /// preview. Used by the schedule card after each edit.
+    schedule: qt_method!(fn schedule(&self, id: QString, index: i32) -> QVariant {
+        self.config
+            .rule(&id.to_string())
+            .and_then(|rule| rule.schedules.get(index as usize))
+            .map(schedule_map)
+            .unwrap_or_else(|| map_of(vec![]))
+    }),
     addRule: qt_method!(fn addRule(&mut self, name: QString) -> QString {
         let id = self.config.add_rule(name.to_string());
         self.rules_changed();
@@ -194,13 +262,22 @@ pub struct ConfigObject {
             .rule(&id)
             .map(|rule| rule.key_id.clone())
             .unwrap_or_default();
+        // In common-password mode (and for any manually shared key) every
+        // rule points at the same rustic key. Removing it with one rule would
+        // lock the others out.
+        let shared_key = !key_id.is_empty()
+            && self
+                .config
+                .rules
+                .iter()
+                .any(|rule| rule.id != id && rule.key_id == key_id);
         // Keep a password for the revocation below: the deleted rule's own
         // password is enough to open the repository and remove its key.
         let password = self.vault.password_for(&id).or_else(|| self.vault.any_password());
         self.config.remove_rule(&id);
         self.vault.forget_rule(&id);
         schedule::remove_credential(&id);
-        if !key_id.is_empty() {
+        if !key_id.is_empty() && !shared_key {
             // Best effort: revoke the rule's password. Keep the last key so
             // the repository never becomes inaccessible.
             let repo_path = self.config.repo.clone();
@@ -259,24 +336,88 @@ pub struct ConfigObject {
         self.config.remove_rule_exclude(&id.to_string(), index as usize);
         self.rules_changed();
     }),
-    setRuleScheduleEnabled: qt_method!(fn setRuleScheduleEnabled(&mut self, id: QString, enabled: bool) {
-        self.config.set_rule_schedule_enabled(&id.to_string(), enabled);
+    setRuleSchedulesEnabled: qt_method!(fn setRuleSchedulesEnabled(&mut self, id: QString, enabled: bool) {
+        self.config.set_rule_schedules_enabled(&id.to_string(), enabled);
         self.rules_changed();
     }),
-    setRuleScheduleMode: qt_method!(fn setRuleScheduleMode(&mut self, id: QString, mode: QString) {
-        self.config.set_rule_schedule_mode(&id.to_string(), mode.to_string());
+    setRuleScheduleEnabled: qt_method!(fn setRuleScheduleEnabled(&mut self, id: QString, index: i32, enabled: bool) {
+        self.config.set_rule_schedule_enabled(&id.to_string(), index as usize, enabled);
         self.rules_changed();
     }),
-    setRuleScheduleMinutes: qt_method!(fn setRuleScheduleMinutes(&mut self, id: QString, minutes: i32) {
-        self.config.set_rule_schedule_minutes(&id.to_string(), minutes);
+    addRuleSchedule: qt_method!(fn addRuleSchedule(&mut self, id: QString) -> i32 {
+        let index = self.config.add_rule_schedule(&id.to_string());
+        self.rules_changed();
+        index
+    }),
+    removeRuleSchedule: qt_method!(fn removeRuleSchedule(&mut self, id: QString, index: i32) {
+        self.config.remove_rule_schedule(&id.to_string(), index as usize);
         self.rules_changed();
     }),
-    setRuleScheduleTime: qt_method!(fn setRuleScheduleTime(&mut self, id: QString, time: QString) {
-        self.config.set_rule_schedule_time(&id.to_string(), time.to_string());
+    duplicateRule: qt_method!(fn duplicateRule(&mut self, id: QString, name: QString) -> QString {
+        let source_id = id.to_string();
+        let new_id = self.config.duplicate_rule(&source_id, name.to_string());
+        // A common-password copy shares the common key; give it the same
+        // credential so automatic backups work without another manual run.
+        if !new_id.is_empty()
+            && self
+                .config
+                .rule(&new_id)
+                .map(|rule| rule.has_password())
+                .unwrap_or(false)
+        {
+            if let Ok(password) = schedule::load_credential(&source_id) {
+                if let Err(error) = schedule::store_credential(&new_id, &password) {
+                    crate::logln(&format!(
+                        "config: cannot copy the credential to {new_id}: {error}"
+                    ));
+                }
+            }
+        }
+        self.rules_changed();
+        qstr(&new_id)
+    }),
+    setRuleRepeat: qt_method!(fn setRuleRepeat(&mut self, id: QString, index: i32, repeat: QString) {
+        self.config.set_rule_repeat(&id.to_string(), index as usize, &repeat.to_string());
         self.rules_changed();
     }),
-    setRuleWeekday: qt_method!(fn setRuleWeekday(&mut self, id: QString, day: i32, enabled: bool) {
-        self.config.set_rule_weekday(&id.to_string(), day, enabled);
+    setRuleScheduleMinutes: qt_method!(fn setRuleScheduleMinutes(&mut self, id: QString, index: i32, minutes: i32) {
+        self.config.set_rule_schedule_minutes(&id.to_string(), index as usize, minutes);
+        self.rules_changed();
+    }),
+    addRuleScheduleTime: qt_method!(fn addRuleScheduleTime(&mut self, id: QString, index: i32, time: QString) {
+        self.config.add_rule_schedule_time(&id.to_string(), index as usize, time.to_string());
+        self.rules_changed();
+    }),
+    removeRuleScheduleTime: qt_method!(fn removeRuleScheduleTime(&mut self, id: QString, index: i32, timeIndex: i32) {
+        self.config.remove_rule_schedule_time(&id.to_string(), index as usize, timeIndex as usize);
+        self.rules_changed();
+    }),
+    setRuleWeekday: qt_method!(fn setRuleWeekday(&mut self, id: QString, index: i32, day: i32, enabled: bool) {
+        self.config.set_rule_weekday(&id.to_string(), index as usize, day, enabled);
+        self.rules_changed();
+    }),
+    addRuleMonthday: qt_method!(fn addRuleMonthday(&mut self, id: QString, index: i32, day: i32) {
+        self.config.add_rule_monthday(&id.to_string(), index as usize, day);
+        self.rules_changed();
+    }),
+    removeRuleMonthday: qt_method!(fn removeRuleMonthday(&mut self, id: QString, index: i32, dayIndex: i32) {
+        self.config.remove_rule_monthday(&id.to_string(), index as usize, dayIndex as usize);
+        self.rules_changed();
+    }),
+    setRuleMonthdayStep: qt_method!(fn setRuleMonthdayStep(&mut self, id: QString, index: i32, step: i32) {
+        self.config.set_rule_monthday_step(&id.to_string(), index as usize, step);
+        self.rules_changed();
+    }),
+    setRuleScheduleDelay: qt_method!(fn setRuleScheduleDelay(&mut self, id: QString, index: i32, minutes: i32) {
+        self.config.set_rule_schedule_delay(&id.to_string(), index as usize, minutes);
+        self.rules_changed();
+    }),
+    setRuleScheduleCatchUp: qt_method!(fn setRuleScheduleCatchUp(&mut self, id: QString, index: i32, enabled: bool) {
+        self.config.set_rule_schedule_catch_up(&id.to_string(), index as usize, enabled);
+        self.rules_changed();
+    }),
+    setRuleOnlyOnAc: qt_method!(fn setRuleOnlyOnAc(&mut self, id: QString, enabled: bool) {
+        self.config.set_rule_only_on_ac(&id.to_string(), enabled);
         self.rules_changed();
     }),
     /// Stores the rustic key ID returned when a rule's password is created or
@@ -298,6 +439,7 @@ pub struct ConfigObject {
         self.language_changed();
         self.repo_changed();
         self.notifications_changed();
+        self.window_changed();
         self.retention_changed();
         self.lock_timeout_changed();
         self.password_mode_changed();
@@ -328,9 +470,12 @@ impl ConfigObject {
         self.language = qstr(&self.config.language);
         self.repo = qstr(&self.config.repo);
         self.notifications = self.config.notifications;
-        self.keep_hourly = self.config.keep_hourly as i32;
-        self.keep_daily = self.config.keep_daily as i32;
-        self.keep_weekly = self.config.keep_weekly as i32;
+        self.keepHourly = self.config.keep_hourly as i32;
+        self.keepDaily = self.config.keep_daily as i32;
+        self.keepWeekly = self.config.keep_weekly as i32;
+        self.maxSnapshots = self.config.max_snapshots as i32;
+        self.windowWidth = self.config.window_width as i32;
+        self.windowHeight = self.config.window_height as i32;
         self.lockTimeoutMinutes = self.config.lock_timeout_minutes as i32;
         self.passwordMode = qstr(&self.config.password_mode);
         self.commonPasswordSet = !self.config.common_key_id.is_empty();
@@ -536,6 +681,7 @@ pub struct StoreObject {
             self.config.keep_hourly,
             self.config.keep_daily,
             self.config.keep_weekly,
+            self.config.max_snapshots,
         );
         match result {
             Ok(snapshots) => {
@@ -586,7 +732,12 @@ pub struct StoreObject {
     }),
     pruneNow: qt_method!(fn pruneNow(&self) -> i32 {
         let repo = self.repo();
-        match repo.forget_policy(self.config.keep_hourly, self.config.keep_daily, self.config.keep_weekly) {
+        match repo.forget_policy(
+            self.config.keep_hourly,
+            self.config.keep_daily,
+            self.config.keep_weekly,
+            self.config.max_snapshots,
+        ) {
             Ok(()) => 1,
             Err(error) => {
                 crate::logln(&format!("store: prune failed: {error}"));
@@ -1618,7 +1769,12 @@ fn run_backup(
         status.current.clear();
         status.error = warnings.join("; ");
     });
-    let _ = repo.forget_policy(config.keep_hourly, config.keep_daily, config.keep_weekly);
+    let _ = repo.forget_policy(
+        config.keep_hourly,
+        config.keep_daily,
+        config.keep_weekly,
+        config.max_snapshots,
+    );
     if config.notifications {
         crate::notify::send(
             "Backup finished",
@@ -2337,8 +2493,34 @@ pub struct SchedulerObject {
     vault: Vault,
     pub config: Config,
     last_error: Arc<Mutex<String>>,
+    apply_generation: Arc<AtomicU64>,
+    sync_lock: Arc<Mutex<()>>,
 
-    apply: qt_method!(fn apply(&mut self) { self.sync(); }),
+    /// Debounced and off the UI thread: `schedule::sync` runs `systemctl` and
+    /// writes unit files, which is far too slow for a checkbox click.
+    apply: qt_method!(fn apply(&mut self) {
+        let generation = self.apply_generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let shared_generation = self.apply_generation.clone();
+        let last_error = self.last_error.clone();
+        let sync_lock = self.sync_lock.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            if shared_generation.load(Ordering::SeqCst) != generation {
+                return;
+            }
+            let _guard = sync_lock.lock().unwrap_or_else(|error| error.into_inner());
+            if shared_generation.load(Ordering::SeqCst) != generation {
+                return;
+            }
+            let config = Config::load();
+            let result = schedule::sync(&config.rules);
+            if let Err(error) = &result {
+                crate::logln(&format!("schedule: {error}"));
+            }
+            let mut last_error = last_error.lock().unwrap_or_else(|error| error.into_inner());
+            *last_error = result.err().unwrap_or_default();
+        });
+    }),
     poll: qt_method!(fn poll(&mut self) -> QVariant {
         self.config = Config::load();
         let error = self.last_error.lock().map(|s| s.clone()).unwrap_or_default();
@@ -2346,7 +2528,7 @@ pub struct SchedulerObject {
             .config
             .rules
             .iter()
-            .filter(|rule| rule.enabled && rule.schedule.enabled)
+            .filter(|rule| rule.enabled && rule.has_enabled_schedule())
             .count();
         map_of(vec![
             ("enabledCount", QVariant::from(enabled as i32)),
@@ -2364,15 +2546,6 @@ impl SchedulerObject {
         object
     }
 
-    fn sync(&mut self) {
-        self.config = Config::load();
-        let result = schedule::sync(&self.config.rules);
-        if let Err(error) = &result {
-            crate::logln(&format!("schedule: {error}"));
-        }
-        let mut last_error = self.last_error.lock().unwrap_or_else(|e| e.into_inner());
-        *last_error = result.err().unwrap_or_default();
-    }
 }
 
 // ------------------------------------------------------------------- App ----
